@@ -1,8 +1,11 @@
 # freezeshot
 
 [![CI](https://github.com/nikarh/freezeshot/actions/workflows/ci.yml/badge.svg)](https://github.com/nikarh/freezeshot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nikarh/freezeshot)](https://github.com/nikarh/freezeshot/releases/latest)
 
 Screenshots of a frozen screen on Wayland, for sway and other wlroots compositors.
+
+<p align="center"><img src="docs/media/region.webp" alt="Print freezes the screen with an open menu on it, a drag takes the region around the menu, and a click takes the whole screen" width="800"></p>
 
 - The screens freeze as the key is pressed, with tooltips and open menus on them.
 - **A click takes the whole screen, a drag a region**, in the screen's own pixels at any scale. While dragging, Space
@@ -11,12 +14,35 @@ Screenshots of a frozen screen on Wayland, for sway and other wlroots compositor
 
 ## Installation
 
+Download an archive from the [releases](https://github.com/nikarh/freezeshot/releases):
+`freezeshot-<arch>-linux-gnu.tar.gz` needs glibc 2.28 or later, `freezeshot-<arch>-linux-musl.tar.gz` is static.
+`<arch>` is `x86_64` or `aarch64`. The [`latest`](https://github.com/nikarh/freezeshot/releases/tag/latest) pre-release
+is built from `main` on every change.
+
 ```sh
-cargo install --locked --git https://github.com/nikarh/freezeshot
+curl -fL https://github.com/nikarh/freezeshot/releases/latest/download/freezeshot-x86_64-linux-gnu.tar.gz | tar xz freezeshot
 ```
+
+Or build it: `cargo install --locked --git https://github.com/nikarh/freezeshot`.
 
 `freezeshot copy` needs [wl-clipboard](https://github.com/bugaevc/wl-clipboard), and the size next to the selection is
 written in the font that [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) finds.
+
+### Verify downloads
+
+`SHA256SUMS` is signed with the release key "freezeshot releases" (ed25519,
+`9AFA B27F 16A1 C1DA DCB0  75B6 6A3C 5D9F 80E1 DA06`, valid until 2029-12-22):
+
+```sh
+base=https://github.com/nikarh/freezeshot/releases/latest/download
+curl -fLO "$base/freezeshot-x86_64-linux-gnu.tar.gz" -fLO "$base/SHA256SUMS" -fLO "$base/SHA256SUMS.asc"
+curl -fL https://raw.githubusercontent.com/nikarh/freezeshot/main/docs/signing-key.asc | gpg --import
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Each archive also has a GitHub attestation of where it was built, and of its SBOM:
+`gh attestation verify freezeshot-x86_64-linux-gnu.tar.gz --repo nikarh/freezeshot`.
 
 ## Usage
 
@@ -30,24 +56,32 @@ bindsym --no-repeat Control+Print exec freezeshot save ~/Screenshots
 
 `copy` puts the picture on the clipboard, `save` into a folder, named by the time, as `2026-12-23_18-59-34.png`.
 
-`serve` is optional: without it `copy` and `save` do the same by themselves, some 20 ms later. It keeps the memory for
+`serve` is optional: without it `copy` and `save` do the same by themselves, a screen refresh later. It keeps the memory for
 the frames ready, 33 MB for a 4K screen, and makes it anew when the screens change. It only saves to the folder it was
 started with: another one makes `save` do the work itself.
 
-## Why it is fast
+## How fast it is
 
 The usual chain is [wayfreeze](https://github.com/Jappie3/wayfreeze) to freeze the screen,
 [slurp](https://github.com/emersion/slurp) to select and [grim](https://gitlab.freedesktop.org/emersion/grim) to take
-the picture, one after the other. From the key to the overlay handed to sway, with two 4K screens and a laptop's in a
-headless sway:
+the picture. Many leave out the freezing.
 
-| | |
-|---|---|
-| wayfreeze, then slurp | about 90 ms |
-| freezeshot | 33 ms |
-| freezeshot with `serve` | 6-9 ms |
+<p align="center"><img src="docs/media/latency.webp" alt="The old chain and freezeshot side by side, ten times slower: freezeshot's overlay is there while the chain is still starting" width="800"></p>
 
-The compositor shows it with the screen's next refresh.
+Two 4K screens and a laptop's at 60 Hz in a headless sway on an Intel laptop's GPU, median of 8 runs:
+
+| | from the key to the overlay on every screen | from letting go of the button to the file |
+|---|---|---|
+| slurp, grim (nothing is frozen) | 187 ms | 314 ms |
+| wayfreeze, slurp, grim | 244 ms | 321 ms |
+| freezeshot | 46 ms | 16 ms |
+| freezeshot with `serve` | 30 ms | 16 ms |
+
+This is what someone looking at the screen sees, so it includes waiting for its next refresh, up to 17 ms each time.
+`serve` hands its overlay to sway 3 to 7 ms after the key. The animation shows one of the screens. `mise run bench`
+measures it again.
+
+Why it is faster:
 
 - Everything is asked of the compositor at once, not one step after the other.
 - The frame stays with the GPU: it is captured into a dmabuf and shown from it. Copying it to the CPU and back took sway

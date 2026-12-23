@@ -58,3 +58,17 @@ signing key, used by Publish's sign job alone:
 | --- | --- |
 | `GPG_PRIVATE_KEY` | ASCII armored private key that signs `SHA256SUMS` |
 | `GPG_PASSPHRASE` | Its passphrase |
+
+### GPG signing key
+
+"freezeshot releases" (`9AFAB27F16A1C1DADCB075B66A3C5D9F80E1DA06`, ed25519, until 2029-12-22) is in the maintainer's GPG
+keyring, its passphrase in the desktop keyring (`secret-tool lookup service freezeshot-release-gpg`). The public key is
+[`signing-key.asc`](signing-key.asc). To set the secrets again:
+
+```sh
+secret-tool lookup service freezeshot-release-gpg | gh secret set GPG_PASSPHRASE --env release --repo nikarh/freezeshot
+secret-tool lookup service freezeshot-release-gpg \
+  | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor \
+    --export-secret-keys 9AFAB27F16A1C1DADCB075B66A3C5D9F80E1DA06 \
+  | gh secret set GPG_PRIVATE_KEY --env release --repo nikarh/freezeshot
+```
