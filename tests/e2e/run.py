@@ -14,7 +14,7 @@ import traceback
 
 from PIL import Image, ImageChops, ImageStat
 
-from lab import ESC, GPU, PRINT, SHIFT, SPACE, STAGEHAND, Lab, Watch, now, stopwatch, until
+from lab import COMPOSITORS, ESC, GPU, PRINT, SHIFT, SPACE, STAGEHAND, Lab, Nested, Watch, now, stopwatch, until
 
 FOUR_K = (3840, 2160, 1.2, 0)
 LAPTOP = (2560, 1600, 1.4, 3200)
@@ -341,6 +341,41 @@ def mistake_in_the_config(serve):
         assert lab.file().size == (3840, 2160)
         log = "serve.log" if serve == "serve" else "sway.log"
         assert "unknown field `enabeld`" in (lab.run / log).read_text()
+
+
+# Hyprland doesn't start without a GPU
+@case(*[(name,) for name in COMPOSITORS if GPU or name != "hyprland"])
+def compositor(name):
+    """The whole screen, a region, Escape and the preview, at a fractional scale in another compositor"""
+    with Nested(name, (1920, 1080), 1.25, settings=PREVIEW) as lab:
+        path = lab.run / "paper.png"
+        noise = Image.frombytes("RGB", (160, 90), os.urandom(160 * 90 * 3))
+        noise.resize((1920, 1080), Image.BICUBIC).save(path)
+        plain = lab.corners()
+        lab.spawn(["swaybg", "-i", str(path), "-m", "fill"], env=lab.inner)
+        until(lambda: lab.corners() != plain, what="the wallpaper")
+        # Hyprland fades it in
+        until(lambda: screen(lab).tobytes() == (time.sleep(0.3), screen(lab).tobytes())[1], what="a still screen")
+        lab.do("move 1700 200")
+        expected = screen(lab)
+
+        lab.frozen()
+        lab.tap(ESC)
+        lab.live()
+        assert not lab.files(), "Escape took a screenshot"
+
+        lab.frozen()
+        lab.do("move 500 400", "down", "move 700 500", "move 1000 800", "up")
+        same(lab.file(), expected.crop((500, 400, 1001, 801)))
+        lab.files()[0].unlink()
+
+        lab.frozen()
+        lab.do("move 800 700", "down", "up")
+        same(lab.file(), expected)
+        # 30 from the edges, 300 wide in a border of 10
+        border = tuple(round(value * 1.25) for value in (1536 - 30 - 320 + 5, 864 - 30 - 95))
+        until(lambda: screen(lab).getpixel(border) == (255, 0, 0), what="the preview")
+        until(lambda: screen(lab).tobytes() == expected.tobytes(), what="the end of the preview")
 
 
 def run(name):

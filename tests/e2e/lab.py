@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -104,8 +105,8 @@ class Lab:
             raise RuntimeError(done.stdout + done.stderr)
         return done.returncode == 0 and done.stdout
 
-    def serve(self, folder=None):
-        self.spawn(["freezeshot", "serve", str(folder or self.shots)], log="serve.log")
+    def serve(self, folder=None, env=None):
+        self.spawn(["freezeshot", "serve", str(folder or self.shots)], log="serve.log", env=env)
         until(lambda: next(self.run.glob("freezeshot-*.sock"), None), what="freezeshot serve")
         time.sleep(0.4)  # It captures the screens once for the memory
 
@@ -179,6 +180,67 @@ class Lab:
         time.sleep(0.2)
         assert len(self.files(folder)) == 1, f"{len(files)} files"
         return Image.open(files[0]).convert("RGB")
+
+
+# How each is started, in a window of the compositor around it
+COMPOSITORS = {
+    "labwc": ["labwc", "-C", "RUN/labwc"],
+    "river": ["river", "-c", "true"],
+    "wayfire": ["wayfire", "-c", "RUN/wayfire.ini"],
+    "hyprland": ["Hyprland", "-c", "RUN/hyprland.lua"],
+    "cosmic": ["cosmic-comp"],
+}
+
+
+class Nested(Lab):
+    """Another compositor on the whole of sway's one screen, and freezeshot in it. Mouse, keyboard and what is on the
+    screen are still sway's, so every compositor is used and looked at in the same way, whatever it offers itself"""
+
+    def __init__(self, name, size, scale, settings=None):
+        super().__init__([(*size, 1, 0)], "for_window [app_id=.*] fullscreen enable", serve=False, settings=settings)
+        self.log = f"{name}.log"
+        (self.run / "labwc").mkdir()
+        (self.run / "labwc/rc.xml").write_text(
+            '<labwc_config><windowRules><windowRule identifier="*"><action name="ToggleFullscreen"/></windowRule>'
+            "</windowRules></labwc_config>")
+        (self.run / "wayfire.ini").write_text("[core]\nplugins = \nxwayland = false\n")
+        (self.run / "hyprland.lua").write_text(f"""
+            hl.monitor({{ output = "", mode = "{size[0]}x{size[1]}", position = "0x0", scale = {scale} }})
+            hl.config({{ misc = {{ disable_hyprland_logo = true, disable_splash_rendering = true,
+                                  disable_watchdog_warning = true }},
+                         ecosystem = {{ no_update_news = true, no_donation_nag = true }} }})
+        """)
+        self.inner = self.env
+        # Hyprland asks for a newer xdg-shell than sway has
+        for each in (["labwc"] if name == "hyprland" else []) + [name]:
+            self.inner = self.inner | {"WAYLAND_DISPLAY": self.nest(each)}
+        until(self.randr, what=f"the screen of {name}")
+
+        def scaled():
+            subprocess.run(["wlr-randr", "--output", self.randr().split()[0], "--scale", str(scale)], env=self.inner,
+                           capture_output=True)
+            return re.search(rf"Scale: {scale}0*\n", self.randr())
+        until(scaled, what=f"scale {scale}")  # Refused while the window still changes its size
+        if name != "hyprland":  # In a window it doesn't tell its size, but the pictures do
+            until(lambda: re.search(rf"{size[0]}x{size[1]} px.*current", self.randr()), what="the whole screen")
+        self.serve(env=self.inner)
+
+    def nest(self, name):
+        there = set(self.run.glob("wayland-*"))
+        self.spawn([arg.replace("RUN", str(self.run)) for arg in COMPOSITORS[name]], log=f"{name}.log",
+                   env=self.inner | {"WLR_BACKENDS": "wayland", "COSMIC_BACKEND": "winit"})
+        return until(lambda: next((path.name for path in set(self.run.glob("wayland-*")) - there
+                                   if path.suffix != ".lock"), None), what=name)
+
+    def randr(self):
+        return subprocess.run(["wlr-randr"], env=self.inner, capture_output=True, text=True).stdout
+
+    def frozen(self, *press):
+        """There are no keys bound: freezeshot is started as the key would"""
+        self.before = self.corners()
+        self.spawn(["freezeshot", "save", str(self.shots)], env=self.inner, log="freezeshot.log")
+        until(self.filmed, what="the frozen screen")
+        time.sleep(0.1)
 
 
 class Watch:
