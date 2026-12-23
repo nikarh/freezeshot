@@ -37,7 +37,7 @@ def until(condition, seconds=10, what="it"):
 class Lab:
     """`outputs`: (width, height, scale, x, more) each, `config`: more of sway's"""
 
-    def __init__(self, outputs, config="", command=None, serve=True, env=None):
+    def __init__(self, outputs, config="", command=None, serve=True, env=None, settings=None):
         self.run = Path(tempfile.mkdtemp(prefix="freezeshot-", dir="/tmp"))
         self.run.chmod(0o700)
         self.shots = self.run / "shots"
@@ -50,10 +50,13 @@ class Lab:
                          + " ".join(more))
         (self.run / "sway.conf").write_text("\n".join(lines) + "\n" + config + "\n")
         self.env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK")} | {
-            "XDG_RUNTIME_DIR": str(self.run), "WLR_BACKENDS": "headless", "WLR_HEADLESS_OUTPUTS": str(len(outputs)),
+            "XDG_RUNTIME_DIR": str(self.run), "XDG_CONFIG_HOME": str(self.run / "config"), "WLR_BACKENDS": "headless", "WLR_HEADLESS_OUTPUTS": str(len(outputs)),
             "WLR_RENDERER": "gles2" if GPU else "pixman", "PATH": f"{BIN}:{os.environ['PATH']}"} | (env or {})
         if GPU:
             self.env["WLR_RENDER_DRM_DEVICE"] = str(next(Path("/dev/dri").glob("renderD*")))
+        (self.run / "config/freezeshot").mkdir(parents=True)
+        if settings:
+            self.configure(settings)
         self.procs = []
         self.spawn(["sway", "-c", str(self.run / "sway.conf")], log="sway.log")
         self.env["SWAYSOCK"] = str(until(lambda: next(self.run.glob("sway-ipc.*"), None), what="sway"))
@@ -87,6 +90,10 @@ class Lab:
                                 start_new_session=True, **more)
         self.procs.append(proc)
         return proc
+
+    def configure(self, settings):
+        """freezeshot's config.toml. RUN in it is the folder of this session"""
+        (self.run / "config/freezeshot/config.toml").write_text(settings.replace("RUN", str(self.run)))
 
     def output(self, *argv):
         return subprocess.run(argv, env=self.env, capture_output=True, check=True).stdout

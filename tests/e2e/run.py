@@ -248,6 +248,101 @@ def folder_of_its_own():
         assert not lab.files(other), "it is in the wrong folder"
 
 
+PREVIEW = """
+[preview]
+enabled = true
+seconds = 1.5
+corner = "bottom-right"
+width = 300
+height = 200
+margin = 30
+border = 10
+border-color = "#ff0000"
+radius = 0
+shadow = 0
+click = "echo clicked $FREEZESHOT_FILE > RUN/clicked"
+"""
+
+
+def on_border(lab, output="HEADLESS-1"):
+    """Whether the left border of a preview of a whole 4K screen is there: 30 from the edges, 300 wide and 169 high in a
+    border of 10"""
+    picture = screen(lab, output)
+    x, y = (round(value * 1.2) for value in (3199 - 30 - 320 + 5, 1799 - 30 - 95))
+    return picture.getpixel((x, y)) == (255, 0, 0)
+
+
+@case()
+def preview():
+    """It comes, isn't on the next picture although it is still there then, and goes"""
+    with Lab([FOUR_K], settings=PREVIEW) as lab:
+        paper(lab)
+        expected = screen(lab)
+        for _ in range(2):
+            lab.frozen()
+            lab.do("move 1000 700", "down", "up")
+            same(lab.file(), expected)
+            until(lambda: on_border(lab), what="the preview")
+            lab.files()[0].unlink()
+        until(lambda: screen(lab).tobytes() == expected.tobytes(), what="the end of the preview")
+        assert not (lab.run / "clicked").exists()
+
+
+@case()
+def preview_is_clicked():
+    with Lab([LAPTOP[:3] + (0,), FOUR_K[:3] + (1829,)], settings=PREVIEW.replace("1.5", "60")) as lab:
+        paper(lab)
+        expected = screen(lab, "HEADLESS-2")
+        lab.frozen()
+        lab.do("move 3000 700", "down", "up")
+        same(lab.file(), expected)
+        until(lambda: on_border(lab, "HEADLESS-2"), what="the preview")
+        lab.do(f"move {1829 + 3199 - 200} {1799 - 100}", "sleep 50", "down", "up")
+        until(lambda: (lab.run / "clicked").exists() and (lab.run / "clicked").read_text(), what="the command")
+        assert (lab.run / "clicked").read_text() == f"clicked {lab.files()[0]}\n"
+        until(lambda: screen(lab, "HEADLESS-2").tobytes() == expected.tobytes(), what="the end of the preview")
+        assert len(lab.files()) == 1, "the click took another screenshot"
+
+
+@case(("save", "serve"), ("save", "alone"), ("copy", "serve"), ("copy", "alone"))
+def hook_and_sound(target, serve):
+    """The hook has the picture and what is to know of it, and the player gets the sound"""
+    settings = """
+        [sound]
+        enabled = true
+        file = "/some/sound.wav"
+        player = "RUN/player"
+        [hook]
+        command = "cat > RUN/hook.png; env | grep ^FREEZESHOT | sort > RUN/hook.new; mv RUN/hook.new RUN/hook"
+    """
+    command = {"save": None, "copy": "freezeshot copy"}[target]
+    with Lab([FOUR_K, LAPTOP], command=command, serve=serve == "serve", settings=settings) as lab:
+        player = lab.run / "player"
+        player.write_text(f'#!/bin/sh\necho "$@" > {lab.run}/played\n')
+        player.chmod(0o755)
+        lab.frozen()
+        lab.do("move 100 100", "down", "move 500 300", "up")
+        hook = lab.run / "hook"
+        until(hook.exists, what="the hook")
+        told = dict(line.split("=", 1) for line in hook.read_text().splitlines())
+        assert (told["FREEZESHOT_WIDTH"], told["FREEZESHOT_HEIGHT"]) == ("481", "241"), told
+        assert told["FREEZESHOT_OUTPUT"] == "HEADLESS-1", told
+        assert Image.open(lab.run / "hook.png").size == (481, 241)
+        assert told.get("FREEZESHOT_FILE") == (str(lab.files()[0]) if target == "save" else None), told
+        assert (lab.run / "played").read_text() == "/some/sound.wav\n"
+
+
+@with_and_without_serve
+def mistake_in_the_config(serve):
+    """It is told, and costs no screenshot"""
+    with Lab([FOUR_K], serve=serve == "serve", settings="[preview]\nenabeld = true") as lab:
+        lab.frozen()
+        lab.do("move 1000 700", "down", "up")
+        assert lab.file().size == (3840, 2160)
+        log = "serve.log" if serve == "serve" else "sway.log"
+        assert "unknown field `enabeld`" in (lab.run / log).read_text()
+
+
 def run(name):
     test, variant = CASES[name]
     start = time.monotonic()

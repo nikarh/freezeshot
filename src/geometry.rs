@@ -138,6 +138,10 @@ impl Scale {
         }
     }
 
+    pub fn factor(self) -> f64 {
+        f64::from(self.scale) / 120.0
+    }
+
     /// Rounded as the compositor rounds, so the pixels are the ones inside the outline
     pub const fn apply(self, value: i32) -> i32 {
         (2 * value * self.scale + 120) / 240

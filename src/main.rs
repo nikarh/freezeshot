@@ -4,6 +4,9 @@
 #[cfg(target_env = "musl")]
 extern crate libmimalloc_sys as _;
 
+mod after;
+mod card;
+mod config;
 mod frame;
 mod geometry;
 mod label;
@@ -18,13 +21,18 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
+    sync::Arc,
+    thread::JoinHandle,
 };
 
-use overlay::Freezer;
+use after::Taken;
+use config::Config;
+use overlay::{Freezer, Shot};
 
 const USAGE: &str = "Usage: freezeshot copy         to the clipboard
        freezeshot save FOLDER  as FOLDER/<date>_<time>.png
        freezeshot serve [FOLDER]  waits in the background to do the above at once, and saves only to FOLDER
+       freezeshot config       checks the config file and prints all settings
 
 A click takes the whole screen, a drag a region. While dragging, Space moves the region and Shift keeps it square.
 Escape cancels.
@@ -53,6 +61,7 @@ fn main() -> ExitCode {
                     .and_then(|folder| service::serve(folder.as_deref())),
             );
         }
+        (Some("config"), None) => return finish(print_config()),
         (Some("-V" | "--version"), None) => {
             let _ = writeln!(io::stdout(), "freezeshot {}", env!("FREEZESHOT_VERSION"));
             return ExitCode::SUCCESS;
@@ -87,20 +96,73 @@ fn run(target: &Target) -> Result<(), Box<dyn Error>> {
     if service::ask(target) {
         return Ok(());
     }
-    let Some(_lock) = lock()? else {
+    let Some(lock) = lock()? else {
         return Ok(());
     };
-    take(&mut Freezer::new()?, target)
+    let started = take(&mut Freezer::new()?, target, false)?;
+    // The next one can start meanwhile
+    drop(lock);
+    for command in started {
+        let _ = command.join();
+    }
+    Ok(())
 }
 
-fn take(freezer: &mut Freezer, target: &Target) -> Result<(), Box<dyn Error>> {
-    let Some(png) = freezer.screenshot()? else {
-        return Ok(());
+/// Takes one, and gives what still runs because of it. A preview needs someone who stays, and takes it away again
+fn take(freezer: &mut Freezer, target: &Target, stays: bool) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
+    let Some(shot) = freezer.screenshot()? else {
+        return Ok(Vec::new());
     };
-    match target {
-        Target::Clipboard => copy(&png),
-        Target::Folder(folder) => save(folder, &png),
+    let done = finish_shot(freezer, &shot, target, stays);
+    freezer.forget(&shot)?;
+    done
+}
+
+fn finish_shot(
+    freezer: &mut Freezer,
+    shot: &Shot,
+    target: &Target,
+    stays: bool,
+) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
+    // Only read now: nothing before depends on it, and changes count at once. A mistake in it costs no screenshot
+    let config = complain(Config::load()).unwrap_or_default();
+    let mut started = Vec::new();
+    if config.sound.enabled {
+        started.extend(complain(after::play(&config.sound)));
     }
+    let png = shot.picture.png()?;
+    let file = match target {
+        Target::Clipboard => copy(&png).map(|()| None)?,
+        Target::Folder(folder) => Some(save(folder, &png)?),
+    };
+    let taken = Taken {
+        file,
+        png: Arc::new(png),
+        size: shot.picture.size,
+        output: shot.output_name.clone(),
+    };
+    if !config.hook.command.is_empty() {
+        started.extend(complain(after::run(&config.hook.command, &taken)));
+    }
+    if stays && config.preview.enabled {
+        complain(freezer.preview(shot, &config.preview, taken));
+    }
+    Ok(started)
+}
+
+/// Says what went wrong and goes on
+fn complain<T>(result: Result<T, Box<dyn Error>>) -> Option<T> {
+    result
+        .inspect_err(|error| {
+            let _ = writeln!(io::stderr(), "freezeshot: {error}");
+        })
+        .ok()
+}
+
+fn print_config() -> Result<(), Box<dyn Error>> {
+    let file = Config::file().ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+    let settings = toml::to_string(&Config::load()?)?;
+    Ok(write!(io::stdout(), "# {}\n\n{settings}", file.display())?)
 }
 
 /// A file of this compositor's: a nested one is another screen
@@ -136,7 +198,7 @@ fn copy(png: &[u8]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn save(folder: &Path, png: &[u8]) -> Result<(), Box<dyn Error>> {
+fn save(folder: &Path, png: &[u8]) -> Result<PathBuf, Box<dyn Error>> {
     fs::create_dir_all(folder)?;
     let time = jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S").to_string();
     for attempt in 1..100 {
@@ -145,8 +207,9 @@ fn save(folder: &Path, png: &[u8]) -> Result<(), Box<dyn Error>> {
         } else {
             format!("{time}_{attempt}.png")
         };
-        match OpenOptions::new().write(true).create_new(true).open(folder.join(name)) {
-            Ok(mut file) => return Ok(file.write_all(png)?),
+        let path = folder.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => return Ok(file.write_all(png).map(|()| path)?),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }

@@ -3,7 +3,10 @@
 [![CI](https://github.com/nikarh/freezeshot/actions/workflows/ci.yml/badge.svg)](https://github.com/nikarh/freezeshot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nikarh/freezeshot)](https://github.com/nikarh/freezeshot/releases/latest)
 
-Screenshots of a frozen screen on Wayland, for sway and other wlroots compositors.
+[wayfreeze](https://github.com/Jappie3/wayfreeze), [slurp](https://github.com/emersion/slurp) and
+[grim](https://gitlab.freedesktop.org/emersion/grim) in a single binary, with as little latency as possible: the screen
+is frozen and ready to select on **30 ms after the key instead of 244**, and the picture is saved **16 ms after letting go
+instead of 321** ([measured](#how-fast-it-is) with three screens). For sway and other wlroots compositors.
 
 <p align="center"><img src="docs/media/region.webp" alt="Print freezes the screen with an open menu on it, a drag takes the region around the menu, and a click takes the whole screen" width="800"></p>
 
@@ -11,6 +14,7 @@ Screenshots of a frozen screen on Wayland, for sway and other wlroots compositor
 - **A click takes the whole screen, a drag a region**, in the screen's own pixels at any scale. While dragging, Space
   moves the region and Shift keeps it square. Escape cancels.
 - There is only ever one: more keys, or one that is held, do nothing until it is done.
+- If you want, a preview in a corner, a shutter sound, and a command of your own after each ([configuration](#configuration)).
 
 ## Installation
 
@@ -60,11 +64,43 @@ bindsym --no-repeat Control+Print exec freezeshot save ~/Screenshots
 the frames ready, 33 MB for a 4K screen, and makes it anew when the screens change. It only saves to the folder it was
 started with: another one makes `save` do the work itself.
 
+## Configuration
+
+All of this is off until `~/.config/freezeshot/config.toml` turns it on. It is read after each screenshot, so changes
+count at once and cost no time. `freezeshot config` checks the file and prints all settings.
+
+```toml
+# The picture in a corner of its screen for a while. Needs `freezeshot serve`. It is never on the next screenshot
+[preview]
+enabled = true
+seconds = 4.0
+corner = "bottom-right"     # top-left, top-right, bottom-left
+width = 320                 # the most room it gets
+height = 240
+margin = 24                 # from the edges of the screen
+border = 8
+border-color = "#f0f1f6"    # or #rrggbbaa
+radius = 12
+shadow = 20
+click = "xdg-open \"$FREEZESHOT_FILE\""   # what a click on it runs, before it goes
+
+[sound]
+enabled = true
+file = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
+player = "pw-play"          # is given the file
+
+# Run by the shell after each screenshot, for a preview, an upload or a notification of your own
+[hook]
+command = "notify-send -i \"$FREEZESHOT_FILE\" Screenshot \"$FREEZESHOT_WIDTH × $FREEZESHOT_HEIGHT\""
+```
+
+The hook and `click` get the PNG as their input, and in their environment `FREEZESHOT_FILE` (not set for `copy`),
+`FREEZESHOT_WIDTH`, `FREEZESHOT_HEIGHT` and `FREEZESHOT_OUTPUT`, the screen's name.
+
 ## How fast it is
 
-The usual chain is [wayfreeze](https://github.com/Jappie3/wayfreeze) to freeze the screen,
-[slurp](https://github.com/emersion/slurp) to select and [grim](https://gitlab.freedesktop.org/emersion/grim) to take
-the picture. Many leave out the freezing.
+The usual chain is wayfreeze to freeze the screen, slurp to select and grim to take the picture. Many leave out the
+freezing.
 
 <p align="center"><img src="docs/media/latency.webp" alt="The old chain and freezeshot side by side, ten times slower: freezeshot's overlay is there while the chain is still starting" width="800"></p>
 
@@ -97,7 +133,8 @@ Why it is faster:
 The protocols `ext-image-copy-capture-v1`, `wlr-layer-shell-v1`, `wp-single-pixel-buffer-v1`, `wp-viewporter`,
 `wp-cursor-shape-v1`, and `wp-alpha-modifier-v1` where there is one; the crates
 [wayland-rs](https://github.com/Smithay/wayland-rs), [rustix](https://github.com/bytecodealliance/rustix),
-[png](https://github.com/image-rs/image-png), [swash](https://github.com/dfrg/swash) and
+[png](https://github.com/image-rs/image-png), [swash](https://github.com/dfrg/swash),
+[toml](https://github.com/toml-rs/toml), [serde](https://github.com/serde-rs/serde) and
 [jiff](https://github.com/BurntSushi/jiff).
 
 ## Tests

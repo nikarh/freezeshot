@@ -120,7 +120,12 @@ def wallpaper(lab):
 def app(lab, x, y):
     window = lab.open(["python3", str(HERE / "app.py")], env={"GTK_THEME": "Adwaita:dark", "GSK_RENDERER": "cairo"})
     lab.swaymsg(f"[pid={window.pid}] floating enable")
-    until(lambda: lab.windows()[window.pid]["width"] == 760, what="the window's size")
+
+    def sized():
+        lab.swaymsg(f"[pid={window.pid}] resize set 760 480")
+        time.sleep(0.1)
+        return lab.windows()[window.pid]["width"] == 760
+    until(sized, what="the window's size")
     lab.swaymsg(f"[pid={window.pid}] move absolute position {x} {y}")
     time.sleep(1)
 
@@ -130,8 +135,8 @@ def app(lab, x, y):
 
 def region():
     size = (1280, 800)
-    captions, places, crosses, commands, cards = [], [], [], [], []
-    with Lab([(*size, 1, 0)], "seat * hide_cursor 0") as lab:
+    captions, places, crosses, commands = [], [], [], []
+    with Lab([(*size, 1, 0)], "seat * hide_cursor 0", settings="[preview]\nenabled = true\nseconds = 2") as lab:
         wallpaper(lab)
         app(lab, 260, 130)
         spot = [640, 560]
@@ -163,7 +168,6 @@ def region():
             until(lambda: file.read_bytes().endswith(b"IEND\xaeB`\x82"))
             picture = Image.open(file).convert("RGB")
             commands[-1][3] = (now(), f"{file.name}, {picture.width} × {picture.height}")
-            cards.append((now() + 80, picture))
 
         lab.do("move 640 560")
         places.append((now(), (640, 560)))
@@ -185,9 +189,8 @@ def region():
         move(1098, 464, 1.1)
         time.sleep(0.6)
         done(before)
-        time.sleep(1.7)
+        time.sleep(2.4)
         caption("Click for the whole screen")
-        cards.append((now(), None))
         move(420, 560, 0.5)
         before = shoot()
         time.sleep(0.7)
@@ -205,9 +208,6 @@ def region():
         while t <= end:
             screen = film.at(t)
             pointer(screen, last(places, t)[1], (last(crosses, t) or (0, False))[1])
-            card = last(cards, t)
-            if card and card[1]:
-                show_card(screen, card[1], ease((t - card[0]) / 250))
             out = back.copy()
             framed(out, screen, (MARGIN, MARGIN))
             at, text = last(captions, t)
@@ -231,20 +231,6 @@ def region():
             frames.append(out)
             t += 1000 / FPS
     save(frames, OUT / "region.webp")
-
-
-def show_card(screen, picture, k):
-    """The file, as a card in the corner"""
-    small = picture.copy()
-    small.thumbnail((400, 280), Image.LANCZOS)
-    pad = 10
-    w, h = small.width + 2 * pad, small.height + 2 * pad
-    x, y = screen.width - w - 24, screen.height - h - 24
-    whole = screen.copy()
-    shaded(whole, (x, y, x + w, y + h), 12, 190, 14)
-    ImageDraw.Draw(whole).rounded_rectangle((x, y, x + w, y + h), 12, fill=(240, 241, 246))
-    whole.paste(small, (x + pad, y + pad))
-    screen.paste(Image.blend(screen, whole, k))
 
 
 # The old way and this one, side by side and slowed down ------------------------------------------------------------

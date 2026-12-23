@@ -78,7 +78,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    frame::{FORMATS, Frame},
+    after::{self, Taken},
+    card,
+    config::{Corner, Preview},
+    frame::{FORMATS, Frame, Picture},
     geometry::{Point, Rect, Scale, Size, upright},
     label::{self, LabelFont},
     memory::Memory,
@@ -97,6 +100,9 @@ const LABEL_GAP: i32 = 8;
 const PATIENCE: Duration = Duration::from_secs(3);
 /// How long the other screens wait for one that has no frame, as when it is off
 const GRACE: Duration = Duration::from_millis(50);
+
+/// How long the preview takes to come and to go
+const FADE: Duration = Duration::from_millis(150);
 
 /// evdev's codes, the ones the compositor sends whatever the layout
 const KEY_ESC: u32 = 1;
@@ -193,12 +199,40 @@ struct Nudge {
 
 struct NudgeOf(usize);
 
+struct OfPreview;
+
+/// The last picture, in a corner of its screen
+struct Shown {
+    surface: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    viewport: WpViewport,
+    alpha: Option<WpAlphaModifierSurfaceV1>,
+    buffer: WlBuffer,
+    logical: Size,
+    /// Since when it is there, and going away
+    since: Option<Instant>,
+    leaving: Option<Instant>,
+    lasts: Duration,
+    click: String,
+    taken: Taken,
+}
+
+/// A screenshot, and the screen it is of
+pub struct Shot {
+    pub picture: Picture,
+    pub output_name: String,
+    output: WlOutput,
+    scale: f64,
+}
+
 /// An output whose changes make the spare memory useless
 struct Watched;
 
 struct Screen {
     /// Never used again, so late answers of the compositor find nothing
     id: usize,
+    output: WlOutput,
+    name: String,
     session: ExtImageCopyCaptureSessionV1,
     pixels: Size,
     format: Option<Format>,
@@ -241,6 +275,9 @@ struct Overlay {
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
     hovered: Option<usize>,
+    preview: Option<Shown>,
+    /// The pointer is on the preview
+    on_preview: bool,
     position: Point,
     drag: Option<Drag>,
     moving: bool,
@@ -273,12 +310,13 @@ impl Freezer {
         })
     }
 
-    fn outputs(&self) -> Vec<u32> {
+    /// The names and versions of the outputs
+    fn outputs(&self) -> Vec<(u32, u32)> {
         self.list.contents().with_list(|globals| {
             globals
                 .iter()
                 .filter(|global| global.interface == WlOutput::interface().name)
-                .map(|global| global.name)
+                .map(|global| (global.name, global.version))
                 .collect()
         })
     }
@@ -286,7 +324,7 @@ impl Freezer {
     /// Gets the memory for the screens of now ready, by capturing them for nobody
     pub fn warm(&mut self) {
         let qh = self.queue.handle();
-        self.overlay.clear();
+        self.overlay.clear(None);
         for spare in self.overlay.spares.drain(..) {
             spare.buffer.destroy();
         }
@@ -294,15 +332,14 @@ impl Freezer {
         if self.overlay.font.is_none() {
             self.overlay.font = Some(LabelFont::load());
         }
-        for name in self.outputs() {
-            let output: WlOutput = self.list.registry().bind(name, 1, &qh, ());
-            self.overlay.add_screen(&output, false, &qh);
+        for (name, version) in self.outputs() {
+            self.overlay.add_screen(self.list.registry(), name, version, false, &qh);
         }
     }
 
     /// Tells when the screens change, from now on
     pub fn watch(&mut self) {
-        for name in self.outputs() {
+        for (name, _) in self.outputs() {
             let _: WlOutput = self.list.registry().bind(name, 2, &self.queue.handle(), Watched);
         }
     }
@@ -351,7 +388,7 @@ impl Freezer {
     }
 
     /// Freezes the screens, lets the user select, and makes the picture. Nothing if they changed their mind
-    pub fn screenshot(&mut self) -> Result<Option<Vec<u8>>, Box<dyn Error>> {
+    pub fn screenshot(&mut self) -> Result<Option<Shot>, Box<dyn Error>> {
         let result = self.select();
         // The screens are live again before the picture is made
         self.overlay.close();
@@ -361,19 +398,61 @@ impl Freezer {
             Ok(Outcome::Cancelled) => Ok(None),
             Err(error) => Err(error),
         };
-        self.overlay.clear();
+        let kept = picture.as_ref().ok().and_then(Option::as_ref);
+        self.overlay.clear(kept.map(|shot: &Shot| &shot.output));
         self.queue.flush()?;
         picture
     }
 
+    /// Shows the picture in a corner of its screen
+    pub fn preview(&mut self, shot: &Shot, style: &Preview, taken: Taken) -> Result<(), Box<dyn Error>> {
+        self.overlay.show_preview(shot, style, taken, &self.queue.handle())?;
+        Ok(self.queue.flush()?)
+    }
+
+    /// Lets go of what a shot kept
+    pub fn forget(&mut self, shot: &Shot) -> Result<(), Box<dyn Error>> {
+        if shot.output.version() >= 3 {
+            shot.output.release();
+        }
+        Ok(self.queue.flush()?)
+    }
+
+    /// How long until the preview has to be looked after
+    pub fn preview_due(&self) -> Option<Duration> {
+        let shown = self.overlay.preview.as_ref()?;
+        // A screen that is off tells nothing about its frames
+        let end = shown
+            .leaving
+            .map(|leaving| leaving + 2 * FADE)
+            .or_else(|| Some(shown.since? + shown.lasts))?;
+        Some(end.saturating_duration_since(Instant::now()))
+    }
+
+    /// Takes the preview away once its time is over
+    pub fn look_after_preview(&mut self) {
+        if self.preview_due() != Some(Duration::ZERO) {
+            return;
+        }
+        let qh = self.queue.handle();
+        match &mut self.overlay.preview {
+            Some(shown) if shown.leaving.is_none() && shown.alpha.is_some() => {
+                shown.leaving = Some(Instant::now());
+                shown.fade(&qh);
+            }
+            _ => self.overlay.close_preview(),
+        }
+    }
+
     fn select(&mut self) -> Result<Outcome, Box<dyn Error>> {
         let qh = self.queue.handle();
-        self.overlay.clear();
+        self.overlay.clear(None);
+        // Before the frames are asked for, so it is on none of them
+        self.overlay.close_preview();
         self.overlay.outcome = None;
         self.overlay.deadline = None;
-        for name in self.outputs() {
-            let output: WlOutput = self.list.registry().bind(name, 1, &qh, ());
-            self.overlay.add_screen(&output, true, &qh);
+        for (name, version) in self.outputs() {
+            self.overlay.add_screen(self.list.registry(), name, version, true, &qh);
         }
         if self.overlay.screens.is_empty() {
             return Err("there are no screens".into());
@@ -421,6 +500,28 @@ fn better(known: Option<Format>, offered: Format) -> Option<Format> {
         (Some(old), Some(new)) if new < old => Some(offered),
         (None, Some(_)) => Some(offered),
         _ => known,
+    }
+}
+
+impl Shown {
+    /// The next step of coming or going. Whether there is another one
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn fade(&self, qh: &QueueHandle<Overlay>) -> bool {
+        let Some(alpha) = &self.alpha else {
+            return false;
+        };
+        let passed = |since: Instant| (since.elapsed().as_secs_f64() / FADE.as_secs_f64()).min(1.0);
+        let (opacity, more) = match (self.leaving, self.since) {
+            (Some(leaving), _) => (1.0 - passed(leaving), passed(leaving) < 1.0),
+            (None, Some(since)) => (passed(since), passed(since) < 1.0),
+            (None, None) => (0.0, true),
+        };
+        alpha.set_multiplier((opacity * f64::from(u32::MAX)) as u32);
+        if more {
+            self.surface.frame(qh, OfPreview);
+        }
+        self.surface.commit();
+        more
     }
 }
 
@@ -646,6 +747,8 @@ impl Overlay {
             pointer: None,
             keyboard: None,
             hovered: None,
+            preview: None,
+            on_preview: false,
             position: (0, 0),
             drag: None,
             moving: false,
@@ -657,10 +760,11 @@ impl Overlay {
         })
     }
 
-    fn add_screen(&mut self, output: &WlOutput, shown: bool, qh: &QueueHandle<Self>) {
+    fn add_screen(&mut self, registry: &WlRegistry, name: u32, version: u32, shown: bool, qh: &QueueHandle<Self>) {
         let id = self.next_id;
         self.next_id += 1;
-        let source = self.globals.sources.create_source(output, qh, ());
+        let output: WlOutput = registry.bind(name, version.min(4), qh, id);
+        let source = self.globals.sources.create_source(&output, qh, ());
         let session = self.globals.captures.create_session(&source, Options::empty(), qh, id);
         source.destroy();
         self.screens.push(Screen {
@@ -675,7 +779,9 @@ impl Overlay {
             buffer: None,
             captured: false,
             gone: false,
-            window: shown.then(|| Window::new(&self.globals, output, id, qh)),
+            window: shown.then(|| Window::new(&self.globals, &output, id, qh)),
+            name: String::new(),
+            output,
         });
     }
 
@@ -694,10 +800,13 @@ impl Overlay {
         self.square = false;
     }
 
-    /// Forgets the screens, and keeps their memory
-    fn clear(&mut self) {
+    /// Forgets the screens, and keeps their memory. `kept` is the output that a shot still needs
+    fn clear(&mut self, kept: Option<&WlOutput>) {
         for screen in self.screens.drain(..) {
             screen.session.destroy();
+            if screen.output.version() >= 3 && kept != Some(&screen.output) {
+                screen.output.release();
+            }
             match (screen.memory, screen.buffer, screen.gpu_format) {
                 (Some(memory), Some(buffer), Some(format)) if screen.captured => self.spares.push(Spare {
                     pixels: screen.pixels,
@@ -711,8 +820,12 @@ impl Overlay {
         }
     }
 
-    fn picture(&mut self, id: usize, selection: Option<Rect>) -> Result<Vec<u8>, Box<dyn Error>> {
-        let screen = self.screen(id).ok_or("no such screen")?;
+    fn picture(&self, id: usize, selection: Option<Rect>) -> Result<Shot, Box<dyn Error>> {
+        let screen = self
+            .screens
+            .iter()
+            .find(|screen| screen.id == id)
+            .ok_or("no such screen")?;
         let scale = screen.scale().ok_or("the screen has no size")?;
         let frame = Frame {
             memory: screen.memory.as_ref().ok_or("the screen has no frame")?,
@@ -720,7 +833,80 @@ impl Overlay {
             format: screen.gpu_format.or(screen.format).ok_or("the frame has no format")?,
             transform: screen.transform,
         };
-        frame.png(selection.map_or_else(|| Rect::whole(frame.upright()), |rect| scale.pixels(rect)))
+        Ok(Shot {
+            picture: frame.cut(selection.map_or_else(|| Rect::whole(frame.upright()), |rect| scale.pixels(rect)))?,
+            output_name: screen.name.clone(),
+            output: screen.output.clone(),
+            scale: scale.factor(),
+        })
+    }
+
+    fn show_preview(
+        &mut self,
+        shot: &Shot,
+        style: &Preview,
+        taken: Taken,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.close_preview();
+        let card = card::draw(&shot.picture, style, shot.scale);
+        let memory = Memory::new(card.size)?;
+        memory.file.write_all_at(&card.pixels, 0)?;
+        let globals = &self.globals;
+        let buffer = shared(&globals.shm, &memory, card.size, Format::Argb8888, qh);
+
+        let surface = globals.compositor.create_surface(qh, ());
+        let input = globals.compositor.create_region(qh, ());
+        input.add(card.solid.x, card.solid.y, card.solid.width, card.solid.height);
+        surface.set_input_region(Some(&input));
+        input.destroy();
+        let viewport = globals.viewporter.get_viewport(&surface, qh, ());
+        let alpha = globals.alpha.as_ref().map(|alpha| alpha.get_surface(&surface, qh, ()));
+        let layer = globals.shell.get_layer_surface(
+            &surface,
+            Some(&shot.output),
+            Layer::Overlay,
+            "freezeshot-preview".into(),
+            qh,
+            OfPreview,
+        );
+        layer.set_size(card.logical.0.unsigned_abs(), card.logical.1.unsigned_abs());
+        layer.set_anchor(match style.corner {
+            Corner::TopLeft => Anchor::Top | Anchor::Left,
+            Corner::TopRight => Anchor::Top | Anchor::Right,
+            Corner::BottomLeft => Anchor::Bottom | Anchor::Left,
+            Corner::BottomRight => Anchor::Bottom | Anchor::Right,
+        });
+        let margin = i32::from(style.margin) - card.shadow;
+        layer.set_margin(margin, margin, margin, margin);
+        surface.commit();
+        self.preview = Some(Shown {
+            surface,
+            layer,
+            viewport,
+            alpha,
+            buffer,
+            logical: card.logical,
+            since: None,
+            leaving: None,
+            lasts: Duration::from_secs_f64(style.seconds),
+            click: style.click.clone(),
+            taken,
+        });
+        Ok(())
+    }
+
+    fn close_preview(&mut self) {
+        self.on_preview = false;
+        if let Some(shown) = self.preview.take() {
+            shown.layer.destroy();
+            shown.viewport.destroy();
+            if let Some(alpha) = &shown.alpha {
+                alpha.destroy();
+            }
+            shown.surface.destroy();
+            shown.buffer.destroy();
+        }
     }
 
     /// Asks for the frames of the screens whose needs are known by now
@@ -877,6 +1063,16 @@ impl Overlay {
         self.mark_dirty();
     }
 
+    /// Runs the command for it, and takes it away
+    fn preview_clicked(&mut self) {
+        if let Some(shown) = &self.preview
+            && !shown.click.is_empty()
+        {
+            crate::complain(after::run(&shown.click, &shown.taken));
+        }
+        self.close_preview();
+    }
+
     fn released(&mut self) {
         let Some(screen) = self.drag.as_ref().map(|drag| drag.screen) else {
             return;
@@ -922,6 +1118,72 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for Overlay {
             }
             zwlr_layer_surface_v1::Event::Closed => state.lost(id),
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, OfPreview> for Overlay {
+    fn event(
+        state: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &OfPreview,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let Some(shown) = state.preview.as_mut().filter(|shown| shown.layer == *layer) else {
+            return;
+        };
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
+                layer.ack_configure(serial);
+                if shown.since.is_none() {
+                    shown.viewport.set_destination(shown.logical.0, shown.logical.1);
+                    shown.surface.attach(Some(&shown.buffer), 0, 0);
+                    shown.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                    shown.since = Some(Instant::now());
+                }
+                if !shown.fade(qh) {
+                    shown.surface.commit();
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => state.close_preview(),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, OfPreview> for Overlay {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        _: &OfPreview,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let Some(shown) = &state.preview
+            && !shown.fade(qh)
+            && shown.leaving.is_some()
+        {
+            state.close_preview();
+        }
+    }
+}
+
+impl Dispatch<WlOutput, usize> for Overlay {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        &id: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event
+            && let Some(screen) = state.screen(id)
+        {
+            screen.name = name;
         }
     }
 }
@@ -1009,7 +1271,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, usize> for Overlay {
                     state.font.get_or_insert_with(LabelFont::load);
                 } else if state.screens.iter().all(|screen| screen.captured || screen.gone) {
                     // All of it is ready. A capture that goes on would keep windows from being shown without a copy
-                    state.clear();
+                    state.clear(None);
                 }
             }
             Event::Failed { .. } => {
@@ -1118,8 +1380,16 @@ impl Dispatch<WlPointer, ()> for Overlay {
                 surface_x,
                 surface_y,
             } => {
+                state.on_preview = state.preview.as_ref().is_some_and(|shown| shown.surface == surface);
                 let device = state.globals.cursor_shapes.get_pointer(pointer, qh, ());
-                device.set_shape(serial, Shape::Crosshair);
+                device.set_shape(
+                    serial,
+                    if state.on_preview {
+                        Shape::Pointer
+                    } else {
+                        Shape::Crosshair
+                    },
+                );
                 device.destroy();
                 state.hovered = state
                     .screens
@@ -1148,7 +1418,11 @@ impl Dispatch<WlPointer, ()> for Overlay {
                 state: WEnum::Value(button),
                 ..
             } => {
-                if button == ButtonState::Released {
+                if state.on_preview {
+                    if button == ButtonState::Released {
+                        state.preview_clicked();
+                    }
+                } else if button == ButtonState::Released {
                     state.released();
                 } else if let Some(screen) = state.hovered {
                     state.drag = Some(Drag {
@@ -1232,4 +1506,3 @@ delegate_noop!(Overlay: ignore ZwpLinuxDmabufV1);
 delegate_noop!(Overlay: ignore WlShm);
 delegate_noop!(Overlay: ignore WlBuffer);
 delegate_noop!(Overlay: ignore WlSurface);
-delegate_noop!(Overlay: ignore WlOutput);

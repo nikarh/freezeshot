@@ -16,6 +16,26 @@ pub struct Frame<'a> {
     pub transform: Transform,
 }
 
+/// A picture as it is seen, three bytes a pixel
+pub struct Picture {
+    pub size: Size,
+    pub rgb: Vec<u8>,
+}
+
+impl Picture {
+    pub fn png(&self) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, u32::try_from(self.size.0)?, u32::try_from(self.size.1)?);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&self.rgb)?;
+        writer.finish()?;
+        Ok(out)
+    }
+}
+
 /// The formats `rgb` reads, best first. The compositor offers what its renderer can read out
 pub const FORMATS: [Format; 8] = [
     Format::Xrgb8888,
@@ -47,15 +67,14 @@ impl Frame<'_> {
         upright(self.size, self.transform)
     }
 
-    /// A part of the screen, in pixels as it is seen, as a PNG
-    pub fn png(&self, rect: Rect) -> Result<Vec<u8>, Box<dyn Error>> {
+    /// A part of the screen, in pixels as it is seen
+    pub fn cut(&self, rect: Rect) -> Result<Picture, Box<dyn Error>> {
         let stride = usize::try_from(self.memory.stride)?;
         let mut frame = vec![0; stride * usize::try_from(self.size.1)?];
         self.memory.settle()?;
         self.memory.file.read_exact_at(&mut frame, 0)?;
         let (pixels, _) = frame.as_chunks::<4>();
 
-        let (width, height) = (u32::try_from(rect.width)?, u32::try_from(rect.height)?);
         let mut picture = Vec::with_capacity(usize::try_from(rect.width * rect.height * 3)?);
         for y in rect.y..rect.y + rect.height {
             for x in rect.x..rect.x + rect.width {
@@ -66,15 +85,10 @@ impl Frame<'_> {
             }
         }
 
-        let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&picture)?;
-        writer.finish()?;
-        Ok(out)
+        Ok(Picture {
+            size: (rect.width, rect.height),
+            rgb: picture,
+        })
     }
 }
 
