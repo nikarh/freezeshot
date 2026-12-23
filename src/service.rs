@@ -71,7 +71,8 @@ pub fn serve(folder: Option<&Path>) -> Result<(), Box<dyn Error>> {
         if freezer.stale_in() == Some(Duration::ZERO) {
             freezer.warm();
         }
-        let timeout = freezer.stale_in();
+        freezer.look_after_preview();
+        let timeout = [freezer.stale_in(), freezer.preview_due()].into_iter().flatten().min();
         if !freezer.wait(Some(listener.as_fd()), timeout)? {
             continue;
         }
@@ -79,7 +80,7 @@ pub fn serve(folder: Option<&Path>) -> Result<(), Box<dyn Error>> {
             continue;
         };
         if let Some(_lock) = lock()?
-            && let Err(error) = take(&mut freezer, &target)
+            && let Err(error) = take(&mut freezer, &target, true)
         {
             let _ = writeln!(io::stderr(), "freezeshot: {error}");
         }
