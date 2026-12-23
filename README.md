@@ -15,7 +15,7 @@ instead of 321** ([measured](#how-fast-it-is) with three screens). For sway, Hyp
 - **A click takes the whole screen, a drag a region**, in the screen's own pixels at any scale. While dragging, Space
   moves the region and Shift keeps it square. Escape cancels.
 - **Sticky edges** between screens: the mouse stays on its screen until it is pushed on for a bit, so a region is easy to
-  begin at the very edge.
+  begin at the very edge ([configurable](#configuration)).
 - There is only ever one: more keys, or one that is held, do nothing until it is done.
 - If you want, a preview in a corner, a shutter sound, and a command of your own after each ([configuration](#configuration)).
 
@@ -69,10 +69,16 @@ started with: another one makes `save` do the work itself.
 
 ## Configuration
 
-All of this is off until `~/.config/freezeshot/config.toml` turns it on. It is read after each screenshot, so changes
-count at once and cost no time. `freezeshot config` checks the file and prints all settings.
+The settings are in `~/.config/freezeshot/config.toml`. Without it the sticky edges are as below, and all the rest is off.
+It is read for each screenshot, so changes count at once. `freezeshot config` checks the file and prints all settings.
 
 ```toml
+# The mouse stays on its screen while you select, until it is pushed on
+[sticky-edges]
+enabled = true
+distance = 200              # how far to push against the edge to get to the next screen
+pause = 0.2                 # seconds without a push after which that begins again
+
 # The picture in a corner of its screen for a while. Needs `freezeshot serve`. It is never on the next screenshot
 [preview]
 enabled = true

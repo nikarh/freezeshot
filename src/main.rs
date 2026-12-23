@@ -26,7 +26,7 @@ use std::{
 };
 
 use after::{Silence, Taken};
-use config::Config;
+use config::{Config, Sound};
 use overlay::{Freezer, Shot};
 
 const USAGE: &str = "Usage: freezeshot copy         to the clipboard
@@ -110,25 +110,28 @@ fn run(target: &Target) -> Result<(), Box<dyn Error>> {
 
 /// Takes one, and gives what still runs because of it. A preview needs someone who stays, and takes it away again
 fn take(freezer: &mut Freezer, target: &Target, stays: bool) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
-    // Beside the freezing, which waits for nothing
-    let silence = thread::spawn(play_silence);
-    let shot = freezer.screenshot();
-    let silence = silence.join().ok().flatten();
+    // Read for each one, so changes count at once. A mistake in it costs no screenshot
+    let config = complain(Config::load()).unwrap_or_default();
+    let (silence, shot) = thread::scope(|scope| {
+        // Beside the freezing, which waits for nothing
+        let silence = scope.spawn(|| play_silence(&config.sound));
+        let shot = freezer.screenshot(config.sticky_edges);
+        (silence.join().ok().flatten(), shot)
+    });
     let Some(shot) = shot? else {
         return Ok(Vec::new());
     };
-    let done = finish_shot(freezer, &shot, target, stays, silence);
+    let done = finish_shot(freezer, &shot, target, stays, &config, silence);
     freezer.forget(&shot)?;
     done
 }
 
 /// If the user wants it. What goes wrong is told when the sound itself is played
-fn play_silence() -> Option<Silence> {
-    let sound = Config::load().ok()?.sound;
+fn play_silence(sound: &Sound) -> Option<Silence> {
     if !sound.enabled || !sound.wake_output {
         return None;
     }
-    Silence::play(&sound, &runtime_file("wav").ok()?).ok()
+    Silence::play(sound, &runtime_file("wav").ok()?).ok()
 }
 
 fn finish_shot(
@@ -136,10 +139,9 @@ fn finish_shot(
     shot: &Shot,
     target: &Target,
     stays: bool,
+    config: &Config,
     silence: Option<Silence>,
 ) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
-    // Read for each one, so changes count at once. A mistake in it costs no screenshot
-    let config = complain(Config::load()).unwrap_or_default();
     let mut started = Vec::new();
     if config.sound.enabled {
         started.extend(complain(after::play(&config.sound, silence)));

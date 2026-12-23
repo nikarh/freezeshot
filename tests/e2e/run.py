@@ -26,7 +26,7 @@ CASES = {}
 def case(*variants):
     def add(test):
         for variant in variants or [()]:
-            name = "-".join([test.__name__, *map(str, variant)])
+            name = "-".join([test.__name__, *map(str, variant)]).replace(" ", "")
             CASES[name] = (test, variant)
         return test
     return add
@@ -183,6 +183,17 @@ def pushed_over_the_edge():
             same(lab.file(), expected)
             lab.files()[0].unlink()
             lab.do(f"move {3300 if way > 0 else 3100} 1000")
+
+
+@case(("far", "distance = 700", 1), ("off", "enabled = false", 2), ("near", "distance = 30", 2),
+      ("paused", "pause = 0.02", 1))
+def sticky_edge_settings(_, setting, ends_on):
+    """100 to the edge and 500 more, with a rest after each 100: over it or not"""
+    with Lab([FOUR_K, LAPTOP], settings=f"[sticky-edges]\n{setting}") as lab:
+        lab.do("move 3100 1000")
+        lab.frozen()
+        lab.do(*[*["by 20 0"] * 5, "sleep 60"] * 6, "down", "up")
+        assert lab.file().size == [(3840, 2160), (2560, 1600)][ends_on - 1]
 
 
 @with_and_without_serve

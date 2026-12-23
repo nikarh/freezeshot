@@ -1,15 +1,27 @@
-//! What happens after a screenshot, from `config.toml`. All of it is off without one
+//! The settings, from `config.toml`. What happens after a screenshot is all off without one
 
 use std::{env, error::Error, fs, io::ErrorKind, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
+    pub sticky_edges: StickyEdges,
     pub preview: Preview,
     pub sound: Sound,
     pub hook: Hook,
+}
+
+/// The pointer is held on its screen, so the edge to the next one is as easy to hit as any other
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StickyEdges {
+    pub enabled: bool,
+    /// How far it has to be pushed against the edge to get to the next screen, in the compositor's units
+    pub distance: u16,
+    /// Seconds without a push after which that begins again
+    pub pause: f64,
 }
 
 /// The picture, in a corner of its screen for a while
@@ -59,6 +71,16 @@ pub struct Sound {
 pub struct Hook {
     /// Run by the shell after each screenshot
     pub command: String,
+}
+
+impl Default for StickyEdges {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            distance: 200,
+            pause: 0.2,
+        }
+    }
 }
 
 impl Default for Preview {
@@ -150,6 +172,9 @@ impl Config {
         if !(0.0..=3600.0).contains(&config.preview.seconds) {
             return Err("preview.seconds is not between 0 and 3600".into());
         }
+        if !(0.0..=3600.0).contains(&config.sticky_edges.pause) {
+            return Err("sticky-edges.pause is not between 0 and 3600".into());
+        }
         if config.preview.width == 0 || config.preview.height == 0 {
             return Err("preview.width and preview.height can't be 0".into());
         }
@@ -191,6 +216,8 @@ mod tests {
             "[preview]\nseconds = -1.0",
             "[preview]\nseconds = nan",
             "[preview]\nwidth = 0",
+            "[sticky-edges]\npause = -0.1",
+            "[sticky-edges]\ndistance = -1",
         ] {
             assert!(Config::parse(wrong).is_err(), "{wrong}");
         }

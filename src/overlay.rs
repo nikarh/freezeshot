@@ -88,7 +88,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     after::{self, Taken},
     card,
-    config::{Corner, Preview},
+    config::{Corner, Preview, StickyEdges},
     frame::{FORMATS, Frame, Picture},
     geometry::{Drag, Position, Rect, Scale, Size, upright},
     label::{self, LabelFont},
@@ -276,11 +276,6 @@ struct Spare {
     buffer: WlBuffer,
 }
 
-/// The pointer is held on the screen it is on until it is pushed this far against an edge, so the edge to the next screen
-/// is as easy to hit as any other
-const HOLD: f64 = 200.0;
-/// A push that pauses this long begins again
-const PUSH_PAUSE: Duration = Duration::from_millis(200);
 /// How long the pointer has to get to the next screen before it is held on this one again
 const PASSING: Duration = Duration::from_millis(50);
 
@@ -317,6 +312,7 @@ struct Overlay {
     held: Option<(usize, ZwpConfinedPointerV1)>,
     relative: Option<ZwpRelativePointerV1>,
     push: Push,
+    sticky: StickyEdges,
     /// The screen with the keyboard
     typing: Option<usize>,
     drag: Option<(usize, Drag)>,
@@ -428,7 +424,8 @@ impl Freezer {
     }
 
     /// Freezes the screens, lets the user select, and makes the picture. Nothing if they changed their mind
-    pub fn screenshot(&mut self) -> Result<Option<Shot>, Box<dyn Error>> {
+    pub fn screenshot(&mut self, sticky: StickyEdges) -> Result<Option<Shot>, Box<dyn Error>> {
+        self.overlay.sticky = sticky;
         let result = self.select();
         // The screens are live again before the picture is made
         self.overlay.close();
@@ -822,6 +819,7 @@ impl Overlay {
             held: None,
             relative: None,
             push: Push::default(),
+            sticky: StickyEdges::default(),
             typing: None,
             drag: None,
             moving: false,
@@ -1140,7 +1138,7 @@ impl Overlay {
     /// Holds the pointer on the screen it is on
     fn hold(&mut self, qh: &QueueHandle<Self>) {
         self.push = Push::default();
-        let (Some(id), Some(pointer)) = (self.hovered, &self.pointer) else {
+        let (Some(id), Some(pointer), true) = (self.hovered, &self.pointer, self.sticky.enabled) else {
             return;
         };
         if self.held.as_ref().is_some_and(|(screen, _)| *screen == id) {
@@ -1189,12 +1187,17 @@ impl Overlay {
             }
         };
         let far = against(self.position.0, dx, size.0).max(against(self.position.1, dy, size.1));
-        if self.push.last.is_none_or(|last| last.elapsed() > PUSH_PAUSE) || far == 0.0 {
+        if self
+            .push
+            .last
+            .is_none_or(|last| last.elapsed().as_secs_f64() > self.sticky.pause)
+            || far == 0.0
+        {
             self.push.far = 0.0;
         }
         self.push.far += far;
         self.push.last = Some(Instant::now());
-        if self.push.far > HOLD && self.drag.is_none() {
+        if self.push.far > f64::from(self.sticky.distance) && self.drag.is_none() {
             self.let_go();
             self.push.last = Some(Instant::now());
         }
