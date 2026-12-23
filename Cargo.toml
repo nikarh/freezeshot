@@ -1,0 +1,63 @@
+[package]
+name = "freezeshot"
+version = "0.1.0"
+edition = "2024"
+description = "Screenshots of a frozen screen on Wayland: a click takes the whole screen, a drag a region"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nikarh/freezeshot"
+readme = "README.md"
+keywords = ["wayland", "screenshot", "sway", "wlroots"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+jiff = "1.1.1"
+png = "0.18.1"
+rustix = { version = "1.1.7", features = ["event", "fs", "param", "time"] }
+swash = "0.2.11"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+
+# What the tests and the recordings press keys, watch the screen and show a stopwatch with
+[[example]]
+name = "stagehand"
+path = "tests/e2e/stagehand.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+complexity = { level = "deny", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+style = { level = "deny", priority = -1 }
+# What the dependencies pull in
+multiple_crate_versions = "allow"
+similar_names = "allow"
+struct_field_names = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[target.'cfg(target_env = "musl")'.dependencies]
+libmimalloc-sys = { version = "3.7.3", features = ["override"] }
+
+[dev-dependencies]
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
