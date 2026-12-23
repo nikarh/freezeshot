@@ -149,8 +149,8 @@ Two 4K screens and a laptop's at 60 Hz in a headless sway on an Intel laptop's G
 | freezeshot | 49 ms | 21 ms |
 | freezeshot with `serve` | 32 ms | 16 ms |
 
-This is what someone looking at the screen sees, so it includes waiting for its next refresh, up to 17 ms each time.
-`serve` hands its overlay to sway 3 to 7 ms after the key. The animation shows one of the screens. `mise run bench`
+This is measured from outside, until the pixels are there. A real monitor adds the wait for its next refresh, up to 17 ms
+at 60 Hz. The animation shows one of the screens. `mise run bench`
 measures it again.
 
 Why it is faster:
