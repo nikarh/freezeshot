@@ -14,6 +14,8 @@ instead of 321** ([measured](#how-fast-it-is) with three screens). For sway, Hyp
 - The screens freeze as the key is pressed, with tooltips and open menus on them.
 - **A click takes the whole screen, a drag a region**, in the screen's own pixels at any scale. While dragging, Space
   moves the region and Shift keeps it square. Escape cancels.
+- **Sticky edges** between screens: the mouse stays on its screen until it is pushed on for a bit, so a region is easy to
+  begin at the very edge.
 - There is only ever one: more keys, or one that is held, do nothing until it is done.
 - If you want, a preview in a corner, a shutter sound, and a command of your own after each ([configuration](#configuration)).
 
@@ -157,7 +159,8 @@ Why it is faster:
 ## What it is built on
 
 The protocols `ext-image-copy-capture-v1`, `wlr-layer-shell-v1`, `wp-single-pixel-buffer-v1`, `wp-viewporter`,
-`wp-cursor-shape-v1`, and `wp-alpha-modifier-v1` where there is one; the crates
+`wp-cursor-shape-v1`, and where there are any `wp-alpha-modifier-v1`, `pointer-constraints-unstable-v1` and
+`relative-pointer-unstable-v1`; the crates
 [wayland-rs](https://github.com/Smithay/wayland-rs), [rustix](https://github.com/bytecodealliance/rustix),
 [png](https://github.com/image-rs/image-png), [swash](https://github.com/dfrg/swash),
 [toml](https://github.com/toml-rs/toml), [serde](https://github.com/serde-rs/serde) and

@@ -26,27 +26,13 @@ impl Rect {
         }
     }
 
-    /// Between two corners, both included, within the screen
-    pub fn between(anchor: Point, pointer: Point, square: bool, size: Size) -> Self {
-        let (mut dx, mut dy) = (pointer.0 - anchor.0, pointer.1 - anchor.1);
-        if square {
-            // The longer side, or as much of it as there is room for
-            let room = |from: i32, delta: i32, size: i32| {
-                if delta < 0 { from } else { size - 1 - from }
-            };
-            let side = dx
-                .abs()
-                .max(dy.abs())
-                .min(room(anchor.0, dx, size.0))
-                .min(room(anchor.1, dy, size.1));
-            dx = if dx < 0 { -side } else { side };
-            dy = if dy < 0 { -side } else { side };
-        }
+    /// Between two corners, both included
+    pub fn between(anchor: Point, corner: Point) -> Self {
         Self {
-            x: anchor.0.min(anchor.0 + dx),
-            y: anchor.1.min(anchor.1 + dy),
-            width: dx.abs() + 1,
-            height: dy.abs() + 1,
+            x: anchor.0.min(corner.0),
+            y: anchor.1.min(corner.1),
+            width: (corner.0 - anchor.0).abs() + 1,
+            height: (corner.1 - anchor.1).abs() + 1,
         }
     }
 
@@ -115,6 +101,108 @@ impl Rect {
     pub const fn is_empty(self) -> bool {
         self.width <= 0 || self.height <= 0
     }
+}
+
+/// A region while it is drawn: it is between where the button went down and the corner that follows the pointer
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drag {
+    anchor: Point,
+    corner: Position,
+    pointer: Position,
+    /// What it was when it began to be moved as a whole
+    grabbed: Option<Grabbed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grabbed {
+    anchor: Point,
+    corner: Point,
+    pointer: Position,
+}
+
+pub type Position = (f64, f64);
+
+#[allow(clippy::cast_possible_truncation)]
+pub const fn point(position: Position) -> Point {
+    (position.0.floor() as i32, position.1.floor() as i32)
+}
+
+impl Drag {
+    pub const fn new(pointer: Position) -> Self {
+        Self {
+            anchor: point(pointer),
+            corner: pointer,
+            pointer,
+            grabbed: None,
+        }
+    }
+
+    /// The corner across from the anchor. That of a square is on the screen too
+    fn corner(&self, square: bool, size: Size) -> Point {
+        let corner = point(self.corner);
+        if !square {
+            return corner;
+        }
+        let (dx, dy) = (corner.0 - self.anchor.0, corner.1 - self.anchor.1);
+        // The longer side, or as much of it as there is room for
+        let room = |from: i32, delta: i32, size: i32| {
+            if delta < 0 { from } else { size - 1 - from }
+        };
+        let side = dx
+            .abs()
+            .max(dy.abs())
+            .min(room(self.anchor.0, dx, size.0))
+            .min(room(self.anchor.1, dy, size.1));
+        let along = |from: i32, delta: i32| if delta < 0 { from - side } else { from + side };
+        (along(self.anchor.0, dx), along(self.anchor.1, dy))
+    }
+
+    pub fn rect(&self, square: bool, size: Size) -> Rect {
+        Rect::between(self.anchor, self.corner(square, size))
+    }
+
+    /// The pointer went somewhere on the screen, and the corner with it, or the whole region
+    pub fn follow(&mut self, pointer: Position, moving: bool, square: bool, size: Size) {
+        if moving {
+            let corner = self.corner(square, size);
+            let grabbed = *self.grabbed.get_or_insert(Grabbed {
+                anchor: self.anchor,
+                corner,
+                pointer: self.pointer,
+            });
+            let rect = Rect::between(grabbed.anchor, grabbed.corner);
+            // It stops at the edges as it is, and comes along again once the pointer is back where it stopped
+            let from = point(grabbed.pointer);
+            let to = point(pointer);
+            let x = (to.0 - from.0).clamp(-rect.x, size.0 - rect.x - rect.width);
+            let y = (to.1 - from.1).clamp(-rect.y, size.1 - rect.y - rect.height);
+            self.anchor = (grabbed.anchor.0 + x, grabbed.anchor.1 + y);
+            self.corner = (f64::from(grabbed.corner.0 + x), f64::from(grabbed.corner.1 + y));
+        } else {
+            self.grabbed = None;
+            self.corner = (
+                approach(self.corner.0, self.pointer.0, pointer.0, size.0),
+                approach(self.corner.1, self.pointer.1, pointer.1, size.1),
+            );
+        }
+        self.pointer = pointer;
+    }
+
+    /// What is moved is another region from now on
+    pub const fn let_go(&mut self) {
+        self.grabbed = None;
+    }
+}
+
+/// Where a corner goes with the pointer. After a move that ended at an edge they are apart: the corner doesn't jump then,
+/// and is at each edge of the screen when the pointer is
+fn approach(corner: f64, from: f64, to: f64, size: i32) -> f64 {
+    let edge = if to < from { 0.0 } else { f64::from(size - 1) };
+    if (corner - from).abs() < 1.0 || (edge - from).abs() < 1.0 {
+        // Together, but for the part of a pixel that a move leaves
+        return if (corner - from).abs() < 1.0 { to } else { corner };
+    }
+    corner + (to - from) * (edge - corner) / (edge - from)
 }
 
 /// How a screen's logical coordinates become pixels
@@ -205,30 +293,78 @@ mod tests {
         Rect { x, y, width, height }
     }
 
+    fn drag(from: Point, to: Point, square: bool) -> Drag {
+        let position = |point: Point| (f64::from(point.0), f64::from(point.1));
+        let mut drag = Drag::new(position(from));
+        drag.follow(position(to), false, square, (100, 100));
+        drag
+    }
+
+    fn drawn(from: Point, to: Point, square: bool) -> Rect {
+        drag(from, to, square).rect(square, (100, 100))
+    }
+
     #[test]
     fn corners_in_any_order_are_included() {
-        let size = (100, 100);
-        assert_eq!(Rect::between((10, 20), (30, 50), false, size), rect(10, 20, 21, 31));
-        assert_eq!(Rect::between((30, 50), (10, 20), false, size), rect(10, 20, 21, 31));
-        assert_eq!(Rect::between((0, 0), (99, 99), false, size), Rect::whole(size));
+        assert_eq!(drawn((10, 20), (30, 50), false), rect(10, 20, 21, 31));
+        assert_eq!(drawn((30, 50), (10, 20), false), rect(10, 20, 21, 31));
+        assert_eq!(drawn((0, 0), (99, 99), false), Rect::whole((100, 100)));
     }
 
     #[test]
     fn a_square_stays_on_the_screen() {
-        assert_eq!(
-            Rect::between((90, 10), (95, 60), true, (100, 100)),
-            rect(90, 10, 10, 10)
-        );
-        assert_eq!(
-            Rect::between((50, 50), (40, 48), true, (100, 100)),
-            rect(40, 40, 11, 11)
-        );
+        assert_eq!(drawn((90, 10), (95, 60), true), rect(90, 10, 10, 10));
+        assert_eq!(drawn((50, 50), (40, 48), true), rect(40, 40, 11, 11));
     }
 
     #[test]
     fn a_shaky_click_is_a_click() {
-        assert!(Rect::between((10, 10), (13, 8), false, (100, 100)).is_click());
-        assert!(!Rect::between((10, 10), (10, 40), false, (100, 100)).is_click());
+        assert!(drawn((10, 10), (13, 8), false).is_click());
+        assert!(!drawn((10, 10), (10, 40), false).is_click());
+    }
+
+    #[test]
+    fn a_region_that_is_moved_keeps_its_size_at_the_edges() {
+        let size = (100, 100);
+        for square in [false, true] {
+            // From each corner to each other one, so the anchor and the pointer's corner both get to every edge
+            for (from, to) in [
+                ((40, 40), (60, 50)),
+                ((60, 50), (40, 40)),
+                ((40, 50), (60, 40)),
+                ((60, 40), (40, 50)),
+            ] {
+                let mut drag = drag(from, to, square);
+                let start = drag.rect(square, size);
+                for pointer in [(0.0, 0.0), (99.0, 0.0), (99.0, 99.0), (0.0, 99.0)] {
+                    drag.follow(pointer, true, square, size);
+                    let now = drag.rect(square, size);
+                    assert_eq!((now.width, now.height), (start.width, start.height));
+                    assert!(now.x >= 0 && now.y >= 0 && now.x + now.width <= 100 && now.y + now.height <= 100);
+                }
+                // Back where it began
+                drag.follow((f64::from(to.0), f64::from(to.1)), true, square, size);
+                assert_eq!(drag.rect(square, size), start);
+            }
+        }
+    }
+
+    #[test]
+    fn it_is_in_the_corner_and_goes_on_from_there() {
+        let size = (100, 100);
+        // Down to the right: the pointer's corner is at the upper left, so it is the anchor that gets to the edge
+        let mut drag = drag((60, 60), (30, 40), false);
+        drag.follow((95.0, 95.0), true, false, size);
+        assert_eq!(drag.rect(false, size), rect(69, 79, 31, 21));
+        // Nothing jumps when it is let go, and the corner still gets to each edge
+        drag.follow((95.0, 95.0), false, false, size);
+        assert_eq!(drag.rect(false, size), rect(69, 79, 31, 21));
+        drag.follow((94.0, 95.0), false, false, size);
+        assert_eq!(drag.rect(false, size).x, 68);
+        drag.follow((0.0, 0.0), false, false, size);
+        assert_eq!(drag.rect(false, size), Rect::whole(size));
+        drag.follow((50.0, 50.0), false, false, size);
+        assert_eq!(drag.rect(false, size), rect(50, 50, 50, 50));
     }
 
     #[test]

@@ -134,6 +134,57 @@ def space_moves_the_region():
         same(lab.file(), expected)
 
 
+@case()
+def space_keeps_the_size_at_the_edges():
+    """The region stops in the corner as it is, however far the mouse goes"""
+    with Lab([FOUR_K]) as lab:
+        paper(lab)
+        expected = screen(lab)
+        lab.frozen()
+        lab.do("move 1000 700", "down", "move 600 500", f"key {SPACE} 1", "move 1500 900", "move 3100 1700",
+               f"key {SPACE} 0", "up")
+        got = lab.file()
+        assert all(abs(side - logical * 1.2) <= 2 for side, logical in zip(got.size, (401, 201))), got.size
+        same(got, expected.crop((3840 - got.size[0], 2160 - got.size[1], 3840, 2160)))
+
+
+@with_and_without_serve
+def sticky_edge(serve):
+    """The mouse goes a bit too far, and a region still begins in the last column, on either screen"""
+    with Lab([FOUR_K, LAPTOP], serve=serve == "serve") as lab:
+        paper(lab)
+        left, right = screen(lab), screen(lab, "HEADLESS-2")
+        lab.do("move 3100 1000")
+        lab.frozen()
+        lab.do(*["by 20 0"] * 12, "down", *["by -20 10"] * 10, "up")
+        got = lab.file()
+        assert abs(got.size[0] - 201 * 1.2) <= 2, got.size
+        same(got, left.crop((3840 - got.size[0], 1200, 3840, 1200 + got.size[1])))
+        lab.files()[0].unlink()
+
+        lab.do("move 3300 1000")
+        lab.frozen()
+        lab.do(*["by -20 0"] * 12, "down", *["by 20 10"] * 10, "up")
+        got = lab.file()
+        same(got, right.crop((0, 1400, got.size[0], 1400 + got.size[1])))
+
+
+@case()
+def pushed_over_the_edge():
+    """It isn't held against someone who wants to get to the next screen, there and back again"""
+    with Lab([FOUR_K, LAPTOP]) as lab:
+        paper(lab)
+        left, right = screen(lab), screen(lab, "HEADLESS-2")
+        lab.do("move 3100 1000")
+        for way, expected in ((20, right), (-20, left)):
+            lab.frozen()
+            # To the edge, against it, and away from it on the other side
+            lab.do(*[f"by {way} 0"] * 30, "sleep 50", *[f"by {way} 0"] * 10, "down", "up")
+            same(lab.file(), expected)
+            lab.files()[0].unlink()
+            lab.do(f"move {3300 if way > 0 else 3100} 1000")
+
+
 @with_and_without_serve
 def held_key(serve):
     """sway repeats the key's command for as long as it is held: there is one screenshot all the same"""
@@ -295,6 +346,7 @@ def preview_is_clicked():
     with Lab([LAPTOP[:3] + (0,), FOUR_K[:3] + (1829,)], settings=PREVIEW.replace("1.5", "60")) as lab:
         paper(lab)
         expected = screen(lab, "HEADLESS-2")
+        lab.do("move 2900 700")
         lab.frozen()
         lab.do("move 3000 700", "down", "up")
         same(lab.file(), expected)

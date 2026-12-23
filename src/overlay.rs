@@ -68,6 +68,14 @@ use wayland_protocols::{
             zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
             zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+        },
+        relative_pointer::zv1::client::{
+            zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+            zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+        },
         single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
@@ -82,7 +90,7 @@ use crate::{
     card,
     config::{Corner, Preview},
     frame::{FORMATS, Frame, Picture},
-    geometry::{Point, Rect, Scale, Size, upright},
+    geometry::{Drag, Position, Rect, Scale, Size, upright},
     label::{self, LabelFont},
     memory::Memory,
 };
@@ -128,6 +136,7 @@ struct Globals {
     dmabuf: Option<ZwpLinuxDmabufV1>,
     viewporter: WpViewporter,
     alpha: Option<WpAlphaModifierV1>,
+    holder: Option<Holder>,
     cursor_shapes: WpCursorShapeManagerV1,
     shell: ZwlrLayerShellV1,
     sources: ExtOutputImageCaptureSourceManagerV1,
@@ -267,9 +276,24 @@ struct Spare {
     buffer: WlBuffer,
 }
 
-struct Drag {
-    screen: usize,
-    anchor: Point,
+/// The pointer is held on the screen it is on until it is pushed this far against an edge, so the edge to the next screen
+/// is as easy to hit as any other
+const HOLD: f64 = 200.0;
+/// A push that pauses this long begins again
+const PUSH_PAUSE: Duration = Duration::from_millis(200);
+/// How long the pointer has to get to the next screen before it is held on this one again
+const PASSING: Duration = Duration::from_millis(50);
+
+struct Holder {
+    constraints: ZwpPointerConstraintsV1,
+    relative: ZwpRelativePointerManagerV1,
+}
+
+/// How far the pointer was pushed against an edge
+#[derive(Default)]
+struct Push {
+    far: f64,
+    last: Option<Instant>,
 }
 
 enum Outcome {
@@ -288,8 +312,14 @@ struct Overlay {
     preview: Option<Shown>,
     /// The pointer is on the preview
     on_preview: bool,
-    position: Point,
-    drag: Option<Drag>,
+    position: Position,
+    /// The compositor's part of holding the pointer on a screen, and the screen
+    held: Option<(usize, ZwpConfinedPointerV1)>,
+    relative: Option<ZwpRelativePointerV1>,
+    push: Push,
+    /// The screen with the keyboard
+    typing: Option<usize>,
+    drag: Option<(usize, Drag)>,
     moving: bool,
     square: bool,
     font: Option<LabelFont>,
@@ -757,6 +787,16 @@ impl Overlay {
             dmabuf: list.bind(qh, 2..=3, ()).ok(),
             viewporter: list.bind(qh, 1..=1, ())?,
             alpha: list.bind(qh, 1..=1, ()).ok(),
+            // Without the pushes the pointer would never get away
+            holder: list
+                .bind(qh, 1..=1, ())
+                .and_then(|constraints| {
+                    Ok(Holder {
+                        constraints,
+                        relative: list.bind(qh, 1..=1, ())?,
+                    })
+                })
+                .ok(),
             cursor_shapes: list.bind(qh, 1..=1, ())?,
             shell: list.bind(qh, 1..=4, ())?,
             sources: list.bind(qh, 1..=1, ())?,
@@ -778,7 +818,11 @@ impl Overlay {
             hovered: None,
             preview: None,
             on_preview: false,
-            position: (0, 0),
+            position: (0.0, 0.0),
+            held: None,
+            relative: None,
+            push: Push::default(),
+            typing: None,
             drag: None,
             moving: false,
             square: false,
@@ -823,6 +867,8 @@ impl Overlay {
         for window in self.screens.iter().filter_map(|screen| screen.window.as_ref()) {
             window.close(&self.globals.nothing);
         }
+        self.let_go();
+        self.typing = None;
         self.drag = None;
         self.hovered = None;
         self.moving = false;
@@ -1021,9 +1067,16 @@ impl Overlay {
 
     /// What is selected on a screen now
     fn selection(&self, id: usize) -> Option<Rect> {
-        let drag = self.drag.as_ref().filter(|drag| drag.screen == id)?;
-        let rect = Rect::between(drag.anchor, self.position, self.square, self.logical(id)?);
+        let (_, drag) = self.drag.filter(|(screen, _)| *screen == id)?;
+        let rect = drag.rect(self.square, self.logical(id)?);
         (!rect.is_click()).then_some(rect)
+    }
+
+    fn screen_of(&self, surface: &WlSurface) -> Option<usize> {
+        self.screens
+            .iter()
+            .find(|screen| screen.window.as_ref().is_some_and(|window| window.surface == *surface))
+            .map(|screen| screen.id)
     }
 
     fn logical(&self, id: usize) -> Option<Size> {
@@ -1063,8 +1116,7 @@ impl Overlay {
     fn mark_dirty(&mut self) {
         let window = self
             .drag
-            .as_ref()
-            .map(|drag| drag.screen)
+            .map(|(screen, _)| screen)
             .and_then(|id| self.screen(id)?.window.as_mut());
         if let Some(window) = window {
             window.dirty = true;
@@ -1072,27 +1124,80 @@ impl Overlay {
     }
 
     /// A drag stays on the screen it began on, so its edges are easy to hit
-    #[allow(clippy::cast_possible_truncation)]
     fn moved(&mut self, x: f64, y: f64) {
-        let on = self.drag.as_ref().map(|drag| drag.screen).or(self.hovered);
+        let on = self.drag.map(|(screen, _)| screen).or(self.hovered);
         let Some(size) = on.and_then(|id| self.logical(id)) else {
             return;
         };
-        let to = (
-            (x.floor() as i32).clamp(0, size.0 - 1),
-            (y.floor() as i32).clamp(0, size.1 - 1),
-        );
-        if self.moving
-            && let Some(drag) = &mut self.drag
-        {
-            let by = (to.0 - self.position.0, to.1 - self.position.1);
-            drag.anchor = (
-                (drag.anchor.0 + by.0).clamp(0, size.0 - 1),
-                (drag.anchor.1 + by.1).clamp(0, size.1 - 1),
-            );
+        let within = |value: f64, size: i32| value.clamp(0.0, f64::from((size - 1).max(0)));
+        self.position = (within(x, size.0), within(y, size.1));
+        if let Some((_, drag)) = &mut self.drag {
+            drag.follow(self.position, self.moving, self.square, size);
         }
-        self.position = to;
         self.mark_dirty();
+    }
+
+    /// Holds the pointer on the screen it is on
+    fn hold(&mut self, qh: &QueueHandle<Self>) {
+        self.push = Push::default();
+        let (Some(id), Some(pointer)) = (self.hovered, &self.pointer) else {
+            return;
+        };
+        if self.held.as_ref().is_some_and(|(screen, _)| *screen == id) {
+            return;
+        }
+        if let Some((_, held)) = self.held.take() {
+            held.destroy();
+        }
+        let window = self
+            .screens
+            .iter()
+            .find(|screen| screen.id == id)
+            .and_then(|screen| screen.window.as_ref());
+        if let (Some(window), Some(holder)) = (window, &self.globals.holder) {
+            // Most compositors only hold it where the keyboard is. Asked for it again, sway moves the keyboard here
+            if self.typing != Some(id) {
+                window
+                    .layer
+                    .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                window.surface.commit();
+            }
+            let held = holder
+                .constraints
+                .confine_pointer(&window.surface, pointer, None, Lifetime::Persistent, qh, ());
+            self.held = Some((id, held));
+        }
+    }
+
+    fn let_go(&mut self) {
+        self.push = Push::default();
+        if let Some((_, held)) = self.held.take() {
+            held.destroy();
+        }
+    }
+
+    /// How far the mouse went, whether the pointer did or not. It comes before the pointer's own move
+    fn pushed(&mut self, dx: f64, dy: f64) {
+        let Some(size) = self.held.as_ref().and_then(|(id, _)| self.logical(*id)) else {
+            return;
+        };
+        let against = |at: f64, by: f64, size: i32| {
+            if (at < 1.0 && by < 0.0) || (at >= f64::from(size - 1) && by > 0.0) {
+                by.abs()
+            } else {
+                0.0
+            }
+        };
+        let far = against(self.position.0, dx, size.0).max(against(self.position.1, dy, size.1));
+        if self.push.last.is_none_or(|last| last.elapsed() > PUSH_PAUSE) || far == 0.0 {
+            self.push.far = 0.0;
+        }
+        self.push.far += far;
+        self.push.last = Some(Instant::now());
+        if self.push.far > HOLD && self.drag.is_none() {
+            self.let_go();
+            self.push.last = Some(Instant::now());
+        }
     }
 
     /// Runs the command for it, and takes it away
@@ -1106,7 +1211,7 @@ impl Overlay {
     }
 
     fn released(&mut self) {
-        let Some(screen) = self.drag.as_ref().map(|drag| drag.screen) else {
+        let Some((screen, _)) = self.drag else {
             return;
         };
         self.outcome = Some(Outcome::Selected(screen, self.selection(screen)));
@@ -1117,7 +1222,7 @@ impl Overlay {
         if let Some(screen) = self.screen(id) {
             screen.gone = true;
         }
-        if self.screens.iter().all(|screen| screen.gone) || self.drag.as_ref().is_some_and(|d| d.screen == id) {
+        if self.screens.iter().all(|screen| screen.gone) || self.drag.is_some_and(|(screen, _)| screen == id) {
             self.outcome = Some(Outcome::Cancelled);
         }
     }
@@ -1385,8 +1490,17 @@ impl Dispatch<WlSeat, ()> for Overlay {
         // With the last keyboard or mouse gone its object stays silent, also once there is one again
         if !capabilities.contains(Capability::Pointer) {
             state.pointer = None;
+            if let Some(relative) = state.relative.take() {
+                relative.destroy();
+            }
         } else if state.pointer.is_none() {
-            state.pointer = Some(seat.get_pointer(qh, ()));
+            let pointer = seat.get_pointer(qh, ());
+            state.relative = state
+                .globals
+                .holder
+                .as_ref()
+                .map(|holder| holder.relative.get_relative_pointer(&pointer, qh, ()));
+            state.pointer = Some(pointer);
         }
         if !capabilities.contains(Capability::Keyboard) {
             state.keyboard = None;
@@ -1423,27 +1537,20 @@ impl Dispatch<WlPointer, ()> for Overlay {
                     },
                 );
                 device.destroy();
-                state.hovered = state
-                    .screens
-                    .iter()
-                    .find(|screen| screen.window.as_ref().is_some_and(|window| window.surface == surface))
-                    .map(|screen| screen.id);
-                if state
-                    .drag
-                    .as_ref()
-                    .is_none_or(|drag| Some(drag.screen) == state.hovered)
-                {
+                state.hovered = state.screen_of(&surface);
+                if state.drag.is_none_or(|(screen, _)| Some(screen) == state.hovered) {
                     state.moved(surface_x, surface_y);
+                    state.hold(qh);
                 }
             }
             wl_pointer::Event::Motion {
                 surface_x, surface_y, ..
-            } if state
-                .drag
-                .as_ref()
-                .is_none_or(|drag| Some(drag.screen) == state.hovered) =>
-            {
+            } if state.drag.is_none_or(|(screen, _)| Some(screen) == state.hovered) => {
                 state.moved(surface_x, surface_y);
+                // It was pushed against an edge without a screen behind it
+                if state.held.is_none() && state.push.last.is_none_or(|last| last.elapsed() > PASSING) {
+                    state.hold(qh);
+                }
             }
             wl_pointer::Event::Button {
                 button: BTN_LEFT,
@@ -1457,13 +1564,26 @@ impl Dispatch<WlPointer, ()> for Overlay {
                 } else if button == ButtonState::Released {
                     state.released();
                 } else if let Some(screen) = state.hovered {
-                    state.drag = Some(Drag {
-                        screen,
-                        anchor: state.position,
-                    });
+                    state.drag = Some((screen, Drag::new(state.position)));
+                    state.hold(qh);
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for Overlay {
+    fn event(
+        state: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            state.pushed(dx, dy);
         }
     }
 }
@@ -1475,22 +1595,43 @@ impl Dispatch<WlKeyboard, ()> for Overlay {
         event: wl_keyboard::Event,
         (): &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
-        let wl_keyboard::Event::Key {
-            key,
-            state: WEnum::Value(key_state),
-            ..
-        } = event
-        else {
-            return;
+        let (key, key_state) = match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(key_state),
+                ..
+            } => (key, key_state),
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.typing = state.screen_of(&surface);
+                // The window of another screen came later and took it, and sway holds the pointer no more
+                if state.typing.is_some() && state.held.as_ref().is_some_and(|(id, _)| Some(*id) != state.typing) {
+                    state.let_go();
+                    state.hold(qh);
+                }
+                return;
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                state.typing = None;
+                return;
+            }
+            _ => return,
         };
         let pressed = key_state == KeyState::Pressed;
         match key {
             KEY_ESC if pressed => state.outcome = Some(Outcome::Cancelled),
-            KEY_SPACE => state.moving = pressed,
+            KEY_SPACE => {
+                state.moving = pressed;
+                if let Some((_, drag)) = &mut state.drag {
+                    drag.let_go();
+                }
+            }
             KEY_LEFTSHIFT | KEY_RIGHTSHIFT => {
                 state.square = pressed;
+                if let Some((_, drag)) = &mut state.drag {
+                    drag.let_go();
+                }
                 state.mark_dirty();
             }
             _ => {}
@@ -1523,6 +1664,9 @@ delegate_noop!(Overlay: WlSubcompositor);
 delegate_noop!(Overlay: WlSubsurface);
 delegate_noop!(Overlay: WlRegion);
 delegate_noop!(Overlay: WlShmPool);
+delegate_noop!(Overlay: ZwpPointerConstraintsV1);
+delegate_noop!(Overlay: ZwpRelativePointerManagerV1);
+delegate_noop!(Overlay: ignore ZwpConfinedPointerV1);
 delegate_noop!(Overlay: WpViewporter);
 delegate_noop!(Overlay: WpViewport);
 delegate_noop!(Overlay: WpAlphaModifierV1);

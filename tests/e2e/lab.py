@@ -72,6 +72,8 @@ class Lab:
         self.hands = self.spawn([STAGEHAND, "input", *map(str, size)], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True, log="hands.log")
         assert self.hands.stdout.readline().endswith("ready\n")
+        # On the first screen: once frozen, a jump to another one would be held at the edge
+        self.do("move 100 100")
 
     def __enter__(self):
         return self
