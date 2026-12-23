@@ -46,6 +46,7 @@ pub enum Corner {
 #[serde(default, deny_unknown_fields)]
 pub struct Sound {
     pub enabled: bool,
+    /// From the folder of config.toml, unless it is a whole path
     pub file: PathBuf,
     /// Given the file
     pub player: String,
@@ -136,7 +137,9 @@ impl Config {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             text => text.map_err(|error| format!("{}: {error}", file.display()))?,
         };
-        Self::parse(&text).map_err(|error| format!("{}: {error}", file.display()).into())
+        let mut config = Self::parse(&text).map_err(|error| format!("{}: {error}", file.display()))?;
+        config.sound.file = file.with_file_name("").join(config.sound.file);
+        Ok(config)
     }
 
     fn parse(text: &str) -> Result<Self, Box<dyn Error>> {

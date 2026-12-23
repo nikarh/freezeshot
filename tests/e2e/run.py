@@ -310,7 +310,7 @@ def hook_and_sound(target, serve):
     settings = """
         [sound]
         enabled = true
-        file = "/some/sound.wav"
+        file = "sound.wav"
         player = "RUN/player"
         [hook]
         command = "cat > RUN/hook.png; env | grep ^FREEZESHOT | sort > RUN/hook.new; mv RUN/hook.new RUN/hook"
@@ -329,7 +329,7 @@ def hook_and_sound(target, serve):
         assert told["FREEZESHOT_OUTPUT"] == "HEADLESS-1", told
         assert Image.open(lab.run / "hook.png").size == (481, 241)
         assert told.get("FREEZESHOT_FILE") == (str(lab.files()[0]) if target == "save" else None), told
-        assert (lab.run / "played").read_text() == "/some/sound.wav\n"
+        assert (lab.run / "played").read_text() == f"{lab.run}/config/freezeshot/sound.wav\n"
 
 
 @with_and_without_serve

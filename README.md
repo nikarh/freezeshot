@@ -87,7 +87,7 @@ click = "xdg-open \"$FREEZESHOT_FILE\""   # what a click on it runs, before it g
 
 [sound]
 enabled = true
-file = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
+file = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"   # or one next to config.toml: "shutter.wav"
 player = "pw-play"          # is given the file
 
 # Run by the shell after each screenshot, for a preview, an upload or a notification of your own
