@@ -66,6 +66,13 @@ The protocols `ext-image-copy-capture-v1`, `wlr-layer-shell-v1`, `wp-single-pixe
 [png](https://github.com/image-rs/image-png), [swash](https://github.com/dfrg/swash) and
 [jiff](https://github.com/BurntSushi/jiff).
 
+## Tests
+
+`cargo test`, and `mise run e2e`: `tests/e2e/run.py` in an Arch container (podman or docker). Each case has a headless
+sway of its own with one or two screens at fractional scales, and a mouse and a keyboard. It presses the key, clicks or
+drags, and compares every pixel of the picture with what was on the screen. The cases also cover a held key, many
+presses, turned and mirrored screens, a change of mode, the clipboard, and that Escape leaves the windows behind alone.
+
 ## License
 
 MIT or Apache-2.0, at your option.
