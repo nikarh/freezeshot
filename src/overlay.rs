@@ -111,6 +111,16 @@ const KEY_RIGHTSHIFT: u32 = 54;
 const KEY_SPACE: u32 = 57;
 const BTN_LEFT: u32 = 0x110;
 
+/// What not every compositor has
+const NEEDED: [&str; 6] = [
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "zwlr_layer_shell_v1",
+    "wp_single_pixel_buffer_manager_v1",
+    "wp_viewporter",
+    "wp_cursor_shape_manager_v1",
+];
+
 struct Globals {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
@@ -503,6 +513,15 @@ fn better(known: Option<Format>, offered: Format) -> Option<Format> {
     }
 }
 
+/// Leaves nothing to see of a surface that is about to go. Hyprland fades out what was on it last, and the preview of one
+/// screenshot would be on the next
+fn empty(surface: &WlSurface, viewport: &WpViewport, nothing: &WlBuffer) {
+    viewport.set_source(-1.0, -1.0, -1.0, -1.0);
+    surface.attach(Some(nothing), 0, 0);
+    surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    surface.commit();
+}
+
 impl Shown {
     /// The next step of coming or going. Whether there is another one
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -574,17 +593,18 @@ impl Window {
         }
     }
 
-    fn close(&self) {
+    fn close(&self, nothing: &WlBuffer) {
         self.nudge.layer.destroy();
         self.nudge.surface.destroy();
-        self.layer.destroy();
         if let Some((film, outline, label)) = &self.pieces {
             for piece in film.iter().chain(outline).chain([label]) {
                 piece.viewport.destroy();
                 piece.subsurface.destroy();
                 piece.surface.destroy();
             }
+            empty(&self.surface, &self.viewport, nothing);
         }
+        self.layer.destroy();
         if let Some(label) = &self.label {
             label.buffer.destroy();
         }
@@ -720,6 +740,15 @@ impl Screen {
 
 impl Overlay {
     fn new(list: &GlobalList, qh: &QueueHandle<Self>) -> Result<Self, Box<dyn Error>> {
+        let missing: Vec<_> = list.contents().with_list(|globals| {
+            NEEDED
+                .into_iter()
+                .filter(|needed| !globals.iter().any(|global| global.interface == *needed))
+                .collect()
+        });
+        if !missing.is_empty() {
+            return Err(format!("the compositor doesn't have {}", missing.join(", ")).into());
+        }
         let compositor: WlCompositor = list.bind(qh, 4..=6, ())?;
         let pixels: WpSinglePixelBufferManagerV1 = list.bind(qh, 1..=1, ())?;
         let globals = Globals {
@@ -792,7 +821,7 @@ impl Overlay {
     /// Takes the windows away
     fn close(&mut self) {
         for window in self.screens.iter().filter_map(|screen| screen.window.as_ref()) {
-            window.close();
+            window.close(&self.globals.nothing);
         }
         self.drag = None;
         self.hovered = None;
@@ -899,6 +928,9 @@ impl Overlay {
     fn close_preview(&mut self) {
         self.on_preview = false;
         if let Some(shown) = self.preview.take() {
+            if shown.since.is_some() {
+                empty(&shown.surface, &shown.viewport, &self.globals.nothing);
+            }
             shown.layer.destroy();
             shown.viewport.destroy();
             if let Some(alpha) = &shown.alpha {

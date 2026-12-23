@@ -6,7 +6,8 @@
 [wayfreeze](https://github.com/Jappie3/wayfreeze), [slurp](https://github.com/emersion/slurp) and
 [grim](https://gitlab.freedesktop.org/emersion/grim) in a single binary, with as little latency as possible: the screen
 is frozen and ready to select on **30 ms after the key instead of 244**, and the picture is saved **16 ms after letting go
-instead of 321** ([measured](#how-fast-it-is) with three screens). For sway and other wlroots compositors.
+instead of 321** ([measured](#how-fast-it-is) with three screens). For sway, Hyprland, COSMIC and
+[others](#compositors).
 
 <p align="center"><img src="docs/media/region.webp" alt="Print freezes the screen with an open menu on it, a drag takes the region around the menu, and a click takes the whole screen" width="800"></p>
 
@@ -137,12 +138,32 @@ The protocols `ext-image-copy-capture-v1`, `wlr-layer-shell-v1`, `wp-single-pixe
 [toml](https://github.com/toml-rs/toml), [serde](https://github.com/serde-rs/serde) and
 [jiff](https://github.com/BurntSushi/jiff).
 
+## Compositors
+
+| | |
+|---|---|
+| sway 1.12, Hyprland 0.57, COSMIC 1.12, labwc 0.20, Wayfire 0.11, River classic 0.3 | Work, each has its end-to-end test |
+| River 0.5 | Up to its window manager, which has to manage layer surfaces |
+| niri 26.04 | No: it has neither `ext-image-copy-capture-v1` nor `wp-single-pixel-buffer-v1` |
+| KDE Plasma 6.8 | No: programs can't capture the screen with a Wayland protocol |
+| GNOME | No: it has no layer shell |
+
+freezeshot says which protocol is missing where it can't run. Without `wp-alpha-modifier-v1`, as in Wayfire, the preview
+comes and goes at once instead of fading. Hyprland animates every layer that opens: the frozen screen takes half a
+second to fade in. With this in `hyprland.lua` it is there at once:
+
+```lua
+hl.layer_rule({ match = { namespace = "freezeshot.*" }, no_anim = true })
+```
+
 ## Tests
 
 `cargo test`, and `mise run e2e`: `tests/e2e/run.py` in an Arch container (podman or docker). Each case has a headless
 sway of its own with one or two screens at fractional scales, and a mouse and a keyboard. It presses the key, clicks or
 drags, and compares every pixel of the picture with what was on the screen. The cases also cover a held key, many
 presses, turned and mirrored screens, a change of mode, the clipboard, and that Escape leaves the windows behind alone.
+The other compositors run full screen inside that sway, so the same mouse and the same comparison work for all of them.
+Hyprland needs a GPU, so CI leaves it out.
 
 ## License
 

@@ -8,9 +8,10 @@ RUN git clone -q --depth 1 --branch 0.2.1 https://github.com/Jappie3/wayfreeze /
 FROM docker.io/library/archlinux:latest AS tests
 RUN pacman -Syu --noconfirm --needed \
         sway swaybg mesa wl-clipboard grim fontconfig ttf-dejavu noto-fonts python python-pillow \
+        labwc river-classic wayfire hyprland cosmic-comp wlr-randr \
     && pacman -Scc --noconfirm \
     # Arch gives sway a file capability (realtime scheduling), which an unprivileged container can't run
-    && setcap -r /usr/bin/sway; true
+    && for file in sway labwc river-classic wayfire Hyprland cosmic-comp; do setcap -r /usr/bin/$file; done 2> /dev/null; true
 RUN useradd -m -u 1000 tester
 USER tester
 WORKDIR /home/tester
