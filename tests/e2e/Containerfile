@@ -1,0 +1,23 @@
+# What the end-to-end tests run (the target `tests`), and on top of it the tools freezeshot is compared with and what
+# makes the README's animations (`bench`)
+FROM docker.io/library/archlinux:latest AS wayfreeze
+RUN pacman -Syu --noconfirm --needed base-devel git rust libxkbcommon && pacman -Scc --noconfirm
+RUN git clone -q --depth 1 --branch 0.2.1 https://github.com/Jappie3/wayfreeze /wayfreeze \
+    && cd /wayfreeze && cargo build --release --locked
+
+FROM docker.io/library/archlinux:latest AS tests
+RUN pacman -Syu --noconfirm --needed \
+        sway swaybg mesa wl-clipboard grim fontconfig ttf-dejavu noto-fonts python python-pillow \
+    && pacman -Scc --noconfirm \
+    # Arch gives sway a file capability (realtime scheduling), which an unprivileged container can't run
+    && setcap -r /usr/bin/sway; true
+RUN useradd -m -u 1000 tester
+USER tester
+WORKDIR /home/tester
+
+FROM tests AS bench
+USER root
+RUN pacman -S --noconfirm --needed slurp libxkbcommon libwebp-utils python-numpy gtk4 python-gobject foot psmisc \
+    && pacman -Scc --noconfirm
+COPY --from=wayfreeze /wayfreeze/target/release/wayfreeze /usr/local/bin/wayfreeze
+USER tester

@@ -1,0 +1,277 @@
+"""The end-to-end tests: each case has a headless sway of its own, and they run side by side. A case is run with
+`freezeshot serve` and without it, where it matters.
+
+Usage (in the container): run.py [case ...]
+"""
+
+import concurrent.futures
+import io
+import os
+import re
+import sys
+import time
+import traceback
+
+from PIL import Image, ImageChops, ImageStat
+
+from lab import ESC, GPU, PRINT, SHIFT, SPACE, STAGEHAND, Lab, Watch, now, stopwatch, until
+
+FOUR_K = (3840, 2160, 1.2, 0)
+LAPTOP = (2560, 1600, 1.4, 3200)
+CASES = {}
+
+
+def case(*variants):
+    def add(test):
+        for variant in variants or [()]:
+            name = "-".join([test.__name__, *map(str, variant)])
+            CASES[name] = (test, variant)
+        return test
+    return add
+
+
+def with_and_without_serve(test):
+    return case(("serve",), ("alone",))(test)
+
+
+def paper(lab):
+    """A wallpaper with something else at every place, so a picture that is off by a pixel shows"""
+    path = lab.run / "paper.png"
+    noise = Image.frombytes("RGB", (160, 100), os.urandom(160 * 100 * 3))
+    noise.resize((3840, 2400), Image.BICUBIC).save(path, compress_level=1)
+    plain = lab.corners()
+    lab.swaymsg(f"output * bg {path} fill")
+    until(lambda: all(old != new for old, new in zip(plain, lab.corners())), what="the wallpaper")
+
+
+def screen(lab, output="HEADLESS-1"):
+    """The pixels of a screen as they are, which grim doesn't give at a scale that doesn't divide it"""
+    watch = Watch(lab, output, (0, 0, 0, 0))
+    return watch.picture(watch.stop()[-1])
+
+
+def same(got, expected):
+    assert got.size == expected.size, f"{got.size} instead of {expected.size}"
+    off = max(ImageStat.Stat(ImageChops.difference(got, expected)).mean)
+    assert off <= 0.05, f"the pixels are off by {off:.3f}"
+
+
+@with_and_without_serve
+def click(serve):
+    """The whole of the screen that is clicked, in its own pixels"""
+    with Lab([FOUR_K, LAPTOP], serve=serve == "serve") as lab:
+        paper(lab)
+        expected = screen(lab)
+        lab.do("move 1000 700")
+        lab.frozen()
+        lab.do("move 1100 720", "down", "up")
+        same(lab.file(), expected)
+
+
+@with_and_without_serve
+def click_with_a_still_mouse(serve):
+    """The mouse has not moved since before the key"""
+    with Lab([FOUR_K, LAPTOP], serve=serve == "serve") as lab:
+        paper(lab)
+        expected = screen(lab, "HEADLESS-2")
+        lab.do("move 4000 700")
+        lab.frozen()
+        lab.do("down", "up")
+        same(lab.file(), expected)
+
+
+@case()
+def click_with_a_shaky_hand():
+    with Lab([FOUR_K]) as lab:
+        lab.do("move 1000 700")
+        lab.frozen()
+        lab.do("down", "move 1001 700", "move 1001 701", "up")
+        assert lab.file().size == (3840, 2160)
+
+
+@with_and_without_serve
+def drag(serve):
+    with Lab([FOUR_K, LAPTOP], serve=serve == "serve") as lab:
+        paper(lab)
+        expected = screen(lab).crop((120, 240, 120 + 601, 240 + 481))
+        lab.frozen()
+        lab.do("move 600 600", "down", "move 300 300", "move 100 200", "up")
+        same(lab.file(), expected)
+
+
+@case()
+def drag_over_the_edge():
+    """A region stays on the screen it was started on"""
+    with Lab([FOUR_K, LAPTOP]) as lab:
+        paper(lab)
+        expected = screen(lab)
+        lab.frozen()
+        lab.do("move 3000 1000", "down", "move 3190 1050", "move 3700 1100", "up")
+        got = lab.file()
+        assert abs(got.size[0] - 240) <= 2, got.size
+        same(got, expected.crop((3840 - got.size[0], 1200, 3840, 1200 + 121)))
+
+
+@case()
+def shift_keeps_it_square():
+    with Lab([FOUR_K]) as lab:
+        lab.frozen()
+        lab.do("move 100 100", "down", f"key {SHIFT} 1", "move 700 300", "up", f"key {SHIFT} 0")
+        width, height = lab.file().size
+        assert abs(width - height) <= 1 and width > 200, (width, height)
+
+
+@case()
+def space_moves_the_region():
+    with Lab([FOUR_K]) as lab:
+        paper(lab)
+        expected = screen(lab).crop((600, 360, 600 + 601, 360 + 481))
+        lab.frozen()
+        lab.do("move 100 100", "down", "move 600 500", f"key {SPACE} 1", "move 800 600", "move 1000 700",
+               f"key {SPACE} 0", "up")
+        same(lab.file(), expected)
+
+
+@with_and_without_serve
+def held_key(serve):
+    """sway repeats the key's command for as long as it is held: there is one screenshot all the same"""
+    with Lab([FOUR_K], "input type:keyboard {\nrepeat_delay 150\nrepeat_rate 60\n}", serve=serve == "serve") as lab:
+        lab.do("move 1000 700")
+        lab.frozen(f"key {PRINT} 1", "sleep 900", f"key {PRINT} 0")
+        lab.do("sleep 300")
+        assert lab.filmed(), "there is more than one film"
+        lab.do("down", "up")
+        assert lab.file().size == (3840, 2160)
+        time.sleep(0.5)
+        lab.live()
+
+
+@with_and_without_serve
+def many_presses(serve):
+    with Lab([FOUR_K], serve=serve == "serve") as lab:
+        lab.do("move 1000 700")
+        lab.frozen(*[f"key {PRINT} {i % 2}" for i in range(1, 11)])
+        lab.do("sleep 500")
+        assert lab.filmed(), "there is more than one film"
+        lab.do("down", "up")
+        assert lab.file().size == (3840, 2160)
+        time.sleep(0.5)
+        lab.live()
+
+
+@case(("serve", 0), ("alone", 0), ("serve", 304), ("alone", 304))
+def escape(serve, overlap):
+    """No file, and the windows behind are left alone: none is told another scale on the way, not even one that is on
+    two screens"""
+    with Lab([(2560, 1600, 1.2, 0), (2560, 1440, 1, 2133 - overlap)], serve=serve == "serve") as lab:
+        paper(lab)
+        window = lab.open([STAGEHAND, "stopwatch"], log="window.log", env={"WAYLAND_DEBUG": "client"},
+                          stdin=-1)
+        lab.swaymsg(f"[pid={window.pid}] floating enable, move absolute position 1900 300")
+        time.sleep(0.5)
+        assert lab.windows()[window.pid]["x"] == 1900, "the window is not on both screens"
+        log = lab.run / "window.log"
+        seen = len(log.read_text())
+        for _ in range(3):
+            lab.frozen()
+            lab.tap(ESC)
+            lab.live()
+            time.sleep(0.2)
+        told = re.findall(r"preferred_buffer_scale.*|wl_surface.*\.(?:enter|leave).*", log.read_text()[seen:])
+        assert not told, told
+        assert not lab.files(), "there is a file"
+
+
+@with_and_without_serve
+def frozen_picture(serve):
+    """The picture is of the moment of the key, not of the click"""
+    with Lab([(2560, 1440, 1, 0)], serve=serve == "serve") as lab:
+        window = lab.open([STAGEHAND, "stopwatch", "bars"], stdin=-1)
+        lab.swaymsg(f"[pid={window.pid}] floating enable, move absolute position 200 200")
+        start = now()
+        window.stdin.write(f"{start}\n".encode())
+        window.stdin.flush()
+        time.sleep(0.3)
+        pressed = lab.frozen()
+        lab.do("move 1000 700", "sleep 500", "down", "up")
+        late = stopwatch(lab.file(), lab.windows()[window.pid], 1) - (pressed - start)
+        assert -40 < late < (60 if GPU else 400), f"{late:.0f} ms after the key"
+
+
+@case(*[(turn,) for turn in ("90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270")])
+def turned(turn):
+    with Lab([(2560, 1440, 1, 0, f"transform {turn}")]) as lab:
+        paper(lab)
+        expected = Image.open(io.BytesIO(lab.output("grim", "-t", "ppm", "-"))).convert("RGB")  # The right way up
+        lab.frozen()
+        lab.do("move 1000 700", "down", "up")
+        same(lab.file(), expected)
+
+
+@case()
+def another_mode():
+    """The memory `serve` keeps doesn't fit any more"""
+    with Lab([(2560, 1440, 1, 0)]) as lab:
+        lab.swaymsg("output HEADLESS-1 mode --custom 3840x2160 scale 1.5")
+        paper(lab)
+        for again in (False, True):
+            expected = screen(lab)
+            lab.frozen()
+            lab.do("move 1000 700", "down", "up")
+            same(lab.file(), expected)
+            lab.files()[0].unlink()
+            time.sleep(0 if again else 1.5)
+
+
+@with_and_without_serve
+def clipboard(serve):
+    with Lab([FOUR_K], command="freezeshot copy", serve=serve == "serve") as lab:
+        paper(lab)
+        expected = screen(lab)
+        lab.frozen()
+        lab.do("move 1000 700", "down", "up")
+        lab.live()
+        until(lambda: b"image/png" in lab.output("sh", "-c", "wl-paste -l || true"), what="the clipboard")
+        same(Image.open(io.BytesIO(lab.output("wl-paste", "-t", "image/png"))).convert("RGB"), expected)
+
+
+@case()
+def folder_of_its_own():
+    """`serve` writes only to the folder it was started for. Another one is `save`'s own business"""
+    with Lab([FOUR_K], serve=False) as lab:
+        other = lab.run / "other"
+        other.mkdir()
+        lab.serve(other)
+        lab.frozen()
+        lab.do("move 1000 700", "down", "up")
+        assert lab.file().size == (3840, 2160)
+        assert not lab.files(other), "it is in the wrong folder"
+
+
+def run(name):
+    test, variant = CASES[name]
+    start = time.monotonic()
+    try:
+        test(*variant)
+        return name, time.monotonic() - start, None
+    except Exception:
+        return name, time.monotonic() - start, traceback.format_exc()
+
+
+def main():
+    names = sys.argv[1:] or list(CASES)
+    chosen = [name for name in CASES if any(name == n or name.startswith(f"{n}-") for n in names)]
+    print(f"{len(chosen)} cases, {'on the GPU' if GPU else 'without a GPU'}", flush=True)
+    failed = 0
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", max(2, os.cpu_count() // 3)))) as pool:
+        for name, seconds, error in pool.map(run, chosen):
+            print(f"{'FAIL' if error else 'ok  '} {name} ({seconds:.1f} s)", flush=True)
+            if error:
+                failed += 1
+                print(error, flush=True)
+    if failed or not chosen:
+        sys.exit(f"{failed} of {len(chosen)} failed")
+
+
+if __name__ == "__main__":
+    main()

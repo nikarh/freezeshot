@@ -3,8 +3,8 @@
 //! - `stagehand input WIDTH HEIGHT`: a mouse and a keyboard, told on stdin what to do, one command a line: `move X Y`
 //!   (in the layout, WIDTH by HEIGHT), `down`, `up`, `key CODE 1|0` (evdev's codes), `sleep MS`, `until MS`. Answers
 //!   each with the time it was done.
-//! - `stagehand watch OUTPUT X Y WIDTH HEIGHT FILE`: every new picture of a part of a screen, until stdin closes. FILE
-//!   gets the pixels (BGRX) one after the other, stdout `<time> <width> <height>` for each.
+//! - `stagehand watch OUTPUT X Y WIDTH HEIGHT FILE`: every new picture of a part of a screen, or of all of it with a
+//!   WIDTH of 0, until stdin closes. FILE gets the pixels (BGRX) one after the other, stdout `<time> <width> <height>` for each.
 //! - `stagehand stopwatch [bars]`: a window with a stopwatch that starts at the time given on stdin, with `bars` also
 //!   as bits that can be read back from a picture.
 //!
@@ -251,7 +251,11 @@ fn watch(output: &str, [x, y, width, height]: [i32; 4], file: &File) -> Result<(
     while !stop.load(Ordering::Relaxed) {
         state.buffer = None;
         state.ready = None;
-        let frame = copier.capture_output_region(0, &output, x, y, width, height, &qh, ());
+        let frame = if width == 0 {
+            copier.capture_output(0, &output, &qh, ())
+        } else {
+            copier.capture_output_region(0, &output, x, y, width, height, &qh, ())
+        };
         while state.buffer.is_none() && !state.failed {
             queue.blocking_dispatch(&mut state)?;
         }
