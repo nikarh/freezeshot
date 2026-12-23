@@ -89,6 +89,7 @@ click = "xdg-open \"$FREEZESHOT_FILE\""   # what a click on it runs, before it g
 enabled = true
 file = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"   # or one next to config.toml: "shutter.wav"
 player = "pw-play"          # is given the file
+wake-output = false         # true if the sound is sometimes missing, see below
 
 # Run by the shell after each screenshot, for a preview, an upload or a notification of your own
 [hook]
@@ -97,6 +98,30 @@ command = "notify-send -i \"$FREEZESHOT_FILE\" Screenshot \"$FREEZESHOT_WIDTH ×
 
 The hook and `click` get the PNG as their input, and in their environment `FREEZESHOT_FILE` (not set for `copy`),
 `FREEZESHOT_WIDTH`, `FREEZESHOT_HEIGHT` and `FREEZESHOT_OUTPUT`, the screen's name.
+
+### The sound is sometimes missing
+
+This happens with Bluetooth headphones. WirePlumber suspends an output after 5 seconds without sound, whether the computer
+is on battery or not. The Bluetooth link then takes a while to come back, 0.2 to 0.6 s with the headphones this was
+measured with, and PipeWire doesn't wait for it: what it plays meanwhile is lost. That can be all of a short sound.
+
+There are two ways around it:
+
+- **In freezeshot**: `wake-output = true` in `[sound]`. It plays silence from the key until the sound is over, so the
+  headphones wake up while you select. A click right after the key can still be too early.
+- **In WirePlumber**: never suspend Bluetooth outputs. This helps the short sounds of all programs, such as notifications.
+  But the link stays busy as long as the headphones are connected, which takes some of their battery, and may keep
+  headphones that are connected to a phone too from switching to it. Put this into
+  `~/.config/wireplumber/wireplumber.conf.d/bluetooth-stay-awake.conf`, then `systemctl --user restart wireplumber`:
+
+  ```
+  monitor.bluez.rules = [
+    {
+      matches = [ { node.name = "~bluez_output.*" } ]
+      actions = { update-props = { session.suspend-timeout-seconds = 0 } }
+    }
+  ]
+  ```
 
 ## How fast it is
 

@@ -11,6 +11,8 @@ import re
 import sys
 import time
 import traceback
+import wave
+from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
@@ -330,6 +332,47 @@ def hook_and_sound(target, serve):
         assert Image.open(lab.run / "hook.png").size == (481, 241)
         assert told.get("FREEZESHOT_FILE") == (str(lab.files()[0]) if target == "save" else None), told
         assert (lab.run / "played").read_text() == f"{lab.run}/config/freezeshot/sound.wav\n"
+
+
+@with_and_without_serve
+def wake_output(serve):
+    """Silence plays from the key on, and ends after the sound, or with Escape"""
+    settings = """
+        [sound]
+        enabled = true
+        file = "sound.wav"
+        player = "RUN/player"
+        wake-output = true
+    """
+    with Lab([FOUR_K], serve=serve == "serve", settings=settings) as lab:
+        silence = lab.run / f"freezeshot-{lab.env['WAYLAND_DISPLAY']}.wav"
+        player, played, pid = (lab.run / name for name in ("player", "played", "pid"))
+        player.write_text(f"""#!/bin/sh
+            echo "$1" >> {played}
+            [ "$1" = {silence} ] || exit 0
+            echo $$ > {pid}.new; mv {pid}.new {pid}
+            exec sleep 60
+        """)
+        player.chmod(0o755)
+
+        def ended():
+            return not Path(f"/proc/{pid.read_text().strip()}").exists()
+
+        for keys, expected in ((["down", "up"], [silence, lab.run / "config/freezeshot/sound.wav"]),
+                               ([f"key {ESC} 1", f"key {ESC} 0"], [silence])):
+            lab.do("move 1000 700")
+            lab.frozen()
+            until(pid.exists, what="the silence")
+            assert not ended(), "the silence ended before the selection"
+            lab.do(*keys)
+            until(ended, what="the end of the silence")
+            assert played.read_text().split() == list(map(str, expected))
+            pid.unlink()
+            played.unlink()
+        with wave.open(str(silence)) as sound:
+            assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (1, 2, 48000)
+            assert sound.getnframes() == 60 * 48000 and not any(sound.readframes(60 * 48000))
+        assert silence.stat().st_blocks * 512 <= 8192, "the silence takes room"
 
 
 @with_and_without_serve

@@ -22,10 +22,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::Arc,
-    thread::JoinHandle,
+    thread::{self, JoinHandle},
 };
 
-use after::Taken;
+use after::{Silence, Taken};
 use config::Config;
 use overlay::{Freezer, Shot};
 
@@ -110,12 +110,25 @@ fn run(target: &Target) -> Result<(), Box<dyn Error>> {
 
 /// Takes one, and gives what still runs because of it. A preview needs someone who stays, and takes it away again
 fn take(freezer: &mut Freezer, target: &Target, stays: bool) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
-    let Some(shot) = freezer.screenshot()? else {
+    // Beside the freezing, which waits for nothing
+    let silence = thread::spawn(play_silence);
+    let shot = freezer.screenshot();
+    let silence = silence.join().ok().flatten();
+    let Some(shot) = shot? else {
         return Ok(Vec::new());
     };
-    let done = finish_shot(freezer, &shot, target, stays);
+    let done = finish_shot(freezer, &shot, target, stays, silence);
     freezer.forget(&shot)?;
     done
+}
+
+/// If the user wants it. What goes wrong is told when the sound itself is played
+fn play_silence() -> Option<Silence> {
+    let sound = Config::load().ok()?.sound;
+    if !sound.enabled || !sound.wake_output {
+        return None;
+    }
+    Silence::play(&sound, &runtime_file("wav").ok()?).ok()
 }
 
 fn finish_shot(
@@ -123,12 +136,13 @@ fn finish_shot(
     shot: &Shot,
     target: &Target,
     stays: bool,
+    silence: Option<Silence>,
 ) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
-    // Only read now: nothing before depends on it, and changes count at once. A mistake in it costs no screenshot
+    // Read for each one, so changes count at once. A mistake in it costs no screenshot
     let config = complain(Config::load()).unwrap_or_default();
     let mut started = Vec::new();
     if config.sound.enabled {
-        started.extend(complain(after::play(&config.sound)));
+        started.extend(complain(after::play(&config.sound, silence)));
     }
     let png = shot.picture.png()?;
     let file = match target {

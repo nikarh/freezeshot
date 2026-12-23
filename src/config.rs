@@ -43,13 +43,15 @@ pub enum Corner {
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Sound {
     pub enabled: bool,
     /// From the folder of config.toml, unless it is a whole path
     pub file: PathBuf,
     /// Given the file
     pub player: String,
+    /// Plays silence while the user selects, for outputs that are slow to wake up
+    pub wake_output: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -83,6 +85,7 @@ impl Default for Sound {
             enabled: false,
             file: "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga".into(),
             player: "pw-play".into(),
+            wake_output: false,
         }
     }
 }
