@@ -72,6 +72,8 @@ class Lab:
         self.hands = self.spawn([STAGEHAND, "input", *map(str, size)], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True, log="hands.log")
         assert self.hands.stdout.readline().endswith("ready\n")
+        # On the first screen: once frozen, a jump to another one would be held at the edge
+        self.do("move 100 100")
 
     def __enter__(self):
         return self
@@ -105,8 +107,8 @@ class Lab:
             raise RuntimeError(done.stdout + done.stderr)
         return done.returncode == 0 and done.stdout
 
-    def serve(self, folder=None, env=None):
-        self.spawn(["freezeshot", "serve", str(folder or self.shots)], log="serve.log", env=env)
+    def serve(self, folder=None, env=None, options=()):
+        self.spawn(["freezeshot", "serve", *options, str(folder or self.shots)], log="serve.log", env=env)
         until(lambda: next(self.run.glob("freezeshot-*.sock"), None), what="freezeshot serve")
         time.sleep(0.4)  # It captures the screens once for the memory
 

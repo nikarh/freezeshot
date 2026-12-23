@@ -5,8 +5,8 @@
 
 [wayfreeze](https://github.com/Jappie3/wayfreeze), [slurp](https://github.com/emersion/slurp) and
 [grim](https://gitlab.freedesktop.org/emersion/grim) in a single binary, with as little latency as possible: the screen
-is frozen and ready to select on **30 ms after the key instead of 244**, and the picture is saved **16 ms after letting go
-instead of 321** ([measured](#how-fast-it-is) with three screens). For sway, Hyprland, COSMIC and
+is frozen and ready to select on **32 ms after the key instead of 255**, and the picture is saved **16 ms after letting go
+instead of 328** ([measured](#how-fast-it-is) with three screens). For sway, Hyprland, COSMIC and
 [others](#compositors).
 
 <p align="center"><img src="docs/media/region.webp" alt="Print freezes the screen with an open menu on it, a drag takes the region around the menu, and a click takes the whole screen" width="800"></p>
@@ -14,6 +14,8 @@ instead of 321** ([measured](#how-fast-it-is) with three screens). For sway, Hyp
 - The screens freeze as the key is pressed, with tooltips and open menus on them.
 - **A click takes the whole screen, a drag a region**, in the screen's own pixels at any scale. While dragging, Space
   moves the region and Shift keeps it square. Escape cancels.
+- **Sticky edges** between screens: the mouse stays on its screen until it is pushed on for a bit, so a region is easy to
+  begin at the very edge ([configurable](#configuration)).
 - There is only ever one: more keys, or one that is held, do nothing until it is done.
 - If you want, a preview in a corner, a shutter sound, and a command of your own after each ([configuration](#configuration)).
 
@@ -67,10 +69,18 @@ started with: another one makes `save` do the work itself.
 
 ## Configuration
 
-All of this is off until `~/.config/freezeshot/config.toml` turns it on. It is read after each screenshot, so changes
-count at once and cost no time. `freezeshot config` checks the file and prints all settings.
+The settings are in `~/.config/freezeshot/config.toml`. Without it the sticky edges are as below, and all the rest is off.
+Changes count from the next screenshot on: `serve` is told of them by the kernel, and reads the file only then. While
+there is a mistake in it, the settings stay as they were. `freezeshot config` checks the file and prints all settings, and
+`freezeshot serve --no-reload` reads it only when it starts.
 
 ```toml
+# The mouse stays on its screen while you select, until it is pushed on
+[sticky-edges]
+enabled = true
+distance = 200              # how far to push against the edge to get to the next screen
+pause = 0.2                 # seconds without a push after which that begins again
+
 # The picture in a corner of its screen for a while. Needs `freezeshot serve`. It is never on the next screenshot
 [preview]
 enabled = true
@@ -134,13 +144,13 @@ Two 4K screens and a laptop's at 60 Hz in a headless sway on an Intel laptop's G
 
 | | from the key to the overlay on every screen | from letting go of the button to the file |
 |---|---|---|
-| slurp, grim (nothing is frozen) | 187 ms | 314 ms |
-| wayfreeze, slurp, grim | 244 ms | 321 ms |
-| freezeshot | 46 ms | 16 ms |
-| freezeshot with `serve` | 30 ms | 16 ms |
+| slurp, grim (nothing is frozen) | 194 ms | 331 ms |
+| wayfreeze, slurp, grim | 255 ms | 328 ms |
+| freezeshot | 49 ms | 21 ms |
+| freezeshot with `serve` | 32 ms | 16 ms |
 
-This is what someone looking at the screen sees, so it includes waiting for its next refresh, up to 17 ms each time.
-`serve` hands its overlay to sway 3 to 7 ms after the key. The animation shows one of the screens. `mise run bench`
+This is measured from outside, until the pixels are there. A real monitor adds the wait for its next refresh, up to 17 ms
+at 60 Hz. The animation shows one of the screens. `mise run bench`
 measures it again.
 
 Why it is faster:
@@ -157,7 +167,8 @@ Why it is faster:
 ## What it is built on
 
 The protocols `ext-image-copy-capture-v1`, `wlr-layer-shell-v1`, `wp-single-pixel-buffer-v1`, `wp-viewporter`,
-`wp-cursor-shape-v1`, and `wp-alpha-modifier-v1` where there is one; the crates
+`wp-cursor-shape-v1`, and where there are any `wp-alpha-modifier-v1`, `pointer-constraints-unstable-v1` and
+`relative-pointer-unstable-v1`; the crates
 [wayland-rs](https://github.com/Smithay/wayland-rs), [rustix](https://github.com/bytecodealliance/rustix),
 [png](https://github.com/image-rs/image-png), [swash](https://github.com/dfrg/swash),
 [toml](https://github.com/toml-rs/toml), [serde](https://github.com/serde-rs/serde) and

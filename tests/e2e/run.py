@@ -8,6 +8,7 @@ import concurrent.futures
 import io
 import os
 import re
+import shutil
 import sys
 import time
 import traceback
@@ -26,7 +27,7 @@ CASES = {}
 def case(*variants):
     def add(test):
         for variant in variants or [()]:
-            name = "-".join([test.__name__, *map(str, variant)])
+            name = "-".join([test.__name__, *map(str, variant)]).replace(" ", "")
             CASES[name] = (test, variant)
         return test
     return add
@@ -132,6 +133,68 @@ def space_moves_the_region():
         lab.do("move 100 100", "down", "move 600 500", f"key {SPACE} 1", "move 800 600", "move 1000 700",
                f"key {SPACE} 0", "up")
         same(lab.file(), expected)
+
+
+@case()
+def space_keeps_the_size_at_the_edges():
+    """The region stops in the corner as it is, however far the mouse goes"""
+    with Lab([FOUR_K]) as lab:
+        paper(lab)
+        expected = screen(lab)
+        lab.frozen()
+        lab.do("move 1000 700", "down", "move 600 500", f"key {SPACE} 1", "move 1500 900", "move 3100 1700",
+               f"key {SPACE} 0", "up")
+        got = lab.file()
+        assert all(abs(side - logical * 1.2) <= 2 for side, logical in zip(got.size, (401, 201))), got.size
+        same(got, expected.crop((3840 - got.size[0], 2160 - got.size[1], 3840, 2160)))
+
+
+@with_and_without_serve
+def sticky_edge(serve):
+    """The mouse goes a bit too far, and a region still begins in the last column, on either screen"""
+    with Lab([FOUR_K, LAPTOP], serve=serve == "serve") as lab:
+        paper(lab)
+        left, right = screen(lab), screen(lab, "HEADLESS-2")
+        lab.do("move 3100 1000")
+        lab.frozen()
+        lab.do(*["by 20 0"] * 12, "down", *["by -20 10"] * 10, "up")
+        got = lab.file()
+        assert abs(got.size[0] - 201 * 1.2) <= 2, got.size
+        same(got, left.crop((3840 - got.size[0], 1200, 3840, 1200 + got.size[1])))
+        lab.files()[0].unlink()
+
+        lab.do("move 3300 1000")
+        lab.frozen()
+        lab.do(*["by -20 0"] * 12, "down", *["by 20 10"] * 10, "up")
+        got = lab.file()
+        same(got, right.crop((0, 1400, got.size[0], 1400 + got.size[1])))
+
+
+@case()
+def pushed_over_the_edge():
+    """It isn't held against someone who wants to get to the next screen, there and back again"""
+    with Lab([FOUR_K, LAPTOP]) as lab:
+        paper(lab)
+        left, right = screen(lab), screen(lab, "HEADLESS-2")
+        lab.do("move 3100 1000")
+        for way, expected in ((20, right), (-20, left)):
+            lab.frozen()
+            # To the edge, against it, and away from it on the other side
+            lab.do(*[f"by {way} 0"] * 30, "sleep 50", *[f"by {way} 0"] * 10, "down", "up")
+            same(lab.file(), expected)
+            lab.files()[0].unlink()
+            lab.do(f"move {3300 if way > 0 else 3100} 1000")
+
+
+@case(("far", "distance = 700", 1), ("off", "enabled = false", 2), ("near", "distance = 30", 2),
+      ("paused", "pause = 0.02", 1))
+def sticky_edge_settings(_, setting, ends_on):
+    """100 to the edge and 500 more, with a rest after each 100: over it or not"""
+    with Lab([FOUR_K, LAPTOP], settings=f"[sticky-edges]\n{setting}") as lab:
+        lab.do("move 3100 1000")
+        lab.frozen()
+        lab.do(*[*["by 20 0"] * 5, "sleep 60"] * 6, "down", "up")
+        assert lab.file().size == [(3840, 2160), (2560, 1600)][ends_on - 1]
 
 
 @with_and_without_serve
@@ -295,6 +358,7 @@ def preview_is_clicked():
     with Lab([LAPTOP[:3] + (0,), FOUR_K[:3] + (1829,)], settings=PREVIEW.replace("1.5", "60")) as lab:
         paper(lab)
         expected = screen(lab, "HEADLESS-2")
+        lab.do("move 2900 700")
         lab.frozen()
         lab.do("move 3000 700", "down", "up")
         same(lab.file(), expected)
@@ -419,6 +483,59 @@ def compositor(name):
         border = tuple(round(value * 1.25) for value in (1536 - 30 - 320 + 5, 864 - 30 - 95))
         until(lambda: screen(lab).getpixel(border) == (255, 0, 0), what="the preview")
         until(lambda: screen(lab).tobytes() == expected.tobytes(), what="the end of the preview")
+
+
+@case(("reload",), ("no-reload",))
+def config_changes(way):
+    """Each way to change the file counts for the next screenshot, a mistake for none, and with --no-reload nothing does"""
+    with Lab([FOUR_K], serve=False) as lab:
+        folder, dotfiles = lab.run / "config/freezeshot", lab.run / "dotfiles"
+        config, told = folder / "config.toml", lab.run / "told"
+        dotfiles.mkdir()
+
+        def hook(word):
+            return f'[hook]\ncommand = "echo {word} > {told}"\n'
+
+        def shoot():
+            lab.frozen()
+            lab.do("move 1000 700", "down", "up")
+            lab.file()
+            lab.files()[0].unlink()
+            found = told.exists() and told.read_text().strip()
+            told.unlink(missing_ok=True)
+            return found
+
+        def replaced():
+            (folder / "new").write_text(hook("replaced"))
+            (folder / "new").rename(config)
+
+        def linked():
+            (dotfiles / "real").write_text(hook("linked"))
+            config.unlink()
+            config.symlink_to(dotfiles / "real")
+
+        def folder_anew():
+            shutil.rmtree(folder)
+            time.sleep(0.05)
+            folder.mkdir()
+            config.write_text(hook("anew"))
+
+        config.write_text(hook("first"))
+        lab.serve(options=["--no-reload"] if way == "no-reload" else [])
+        assert shoot() == "first"
+        for change, expected in (
+            (lambda: config.write_text(hook("written")), "written"),
+            (replaced, "replaced"),
+            (lambda: config.write_text("[hook]\ncomand = 1"), "replaced"),
+            (linked, "linked"),
+            (lambda: (dotfiles / "real").write_text(hook("target")), "target"),
+            (folder_anew, "anew"),
+            (config.unlink, False),
+        ):
+            change()
+            got = shoot()
+            assert got == (expected if way == "reload" else "first"), f"{got} instead of {expected}"
+        assert ("unknown field `comand`" in (lab.run / "serve.log").read_text()) == (way == "reload")
 
 
 def run(name):

@@ -179,6 +179,10 @@ fn input(layout: (u32, u32)) -> Result<()> {
                 pointer.motion_absolute(whole(now()), x.parse()?, y.parse()?, layout.0, layout.1);
                 pointer.frame();
             }
+            ["by", x, y] => {
+                pointer.motion(whole(now()), x.parse()?, y.parse()?);
+                pointer.frame();
+            }
             ["down"] => {
                 pointer.button(whole(now()), BTN_LEFT, ButtonState::Pressed);
                 pointer.frame();

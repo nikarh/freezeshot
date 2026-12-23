@@ -13,12 +13,15 @@ mod label;
 mod memory;
 mod overlay;
 mod service;
+mod watch;
 
 use std::{
     env,
     error::Error,
+    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::Arc,
@@ -26,12 +29,14 @@ use std::{
 };
 
 use after::{Silence, Taken};
-use config::Config;
+use config::{Config, Sound};
 use overlay::{Freezer, Shot};
 
 const USAGE: &str = "Usage: freezeshot copy         to the clipboard
        freezeshot save FOLDER  as FOLDER/<date>_<time>.png
-       freezeshot serve [FOLDER]  waits in the background to do the above at once, and saves only to FOLDER
+       freezeshot serve [--no-reload] [FOLDER]
+                               waits in the background to do the above at once, and saves only to FOLDER.
+                               Changes of the config file count at once, or with --no-reload never
        freezeshot config       checks the config file and prints all settings
 
 A click takes the whole screen, a drag a region. While dragging, Space moves the region and Shift keeps it square.
@@ -47,20 +52,21 @@ enum Target {
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(OsStr::new("serve")) {
+        let (options, folders): (Vec<_>, Vec<_>) = args.partition(|arg| arg.as_bytes().starts_with(b"--"));
+        if folders.len() > 1 || options.iter().any(|option| option != "--no-reload") {
+            let _ = io::stderr().write_all(USAGE.as_bytes());
+            return ExitCode::FAILURE;
+        }
+        let folder = folders.first().map(absolute).transpose();
+        return finish(folder.and_then(|folder| service::serve(folder.as_deref(), options.is_empty())));
+    }
     let target = match (first.as_deref().and_then(|a| a.to_str()), args.next()) {
         (Some("copy"), None) => Target::Clipboard,
         (Some("save"), Some(folder)) => match absolute(folder) {
             Ok(folder) => Target::Folder(folder),
             Err(error) => return finish(Err(error)),
         },
-        (Some("serve"), folder) => {
-            return finish(
-                folder
-                    .map(absolute)
-                    .transpose()
-                    .and_then(|folder| service::serve(folder.as_deref())),
-            );
-        }
         (Some("config"), None) => return finish(print_config()),
         (Some("-V" | "--version"), None) => {
             let _ = writeln!(io::stdout(), "freezeshot {}", env!("FREEZESHOT_VERSION"));
@@ -99,7 +105,9 @@ fn run(target: &Target) -> Result<(), Box<dyn Error>> {
     let Some(lock) = lock()? else {
         return Ok(());
     };
-    let started = take(&mut Freezer::new()?, target, false)?;
+    // A mistake in it costs no screenshot
+    let config = complain(Config::load()).unwrap_or_default();
+    let started = take(&mut Freezer::new()?, target, &config, false)?;
     // The next one can start meanwhile
     drop(lock);
     for command in started {
@@ -109,37 +117,42 @@ fn run(target: &Target) -> Result<(), Box<dyn Error>> {
 }
 
 /// Takes one, and gives what still runs because of it. A preview needs someone who stays, and takes it away again
-fn take(freezer: &mut Freezer, target: &Target, stays: bool) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
-    // Beside the freezing, which waits for nothing
-    let silence = thread::spawn(play_silence);
-    let shot = freezer.screenshot();
-    let silence = silence.join().ok().flatten();
+fn take(
+    freezer: &mut Freezer,
+    target: &Target,
+    config: &Config,
+    stays: bool,
+) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
+    let (silence, shot) = thread::scope(|scope| {
+        // Beside the freezing, which waits for nothing
+        let silence = scope.spawn(|| play_silence(&config.sound));
+        let shot = freezer.screenshot(config.sticky_edges);
+        (silence.join().ok().flatten(), shot)
+    });
     let Some(shot) = shot? else {
         return Ok(Vec::new());
     };
-    let done = finish_shot(freezer, &shot, target, stays, silence);
+    let done = finish_shot(freezer, &shot, target, config, stays, silence);
     freezer.forget(&shot)?;
     done
 }
 
 /// If the user wants it. What goes wrong is told when the sound itself is played
-fn play_silence() -> Option<Silence> {
-    let sound = Config::load().ok()?.sound;
+fn play_silence(sound: &Sound) -> Option<Silence> {
     if !sound.enabled || !sound.wake_output {
         return None;
     }
-    Silence::play(&sound, &runtime_file("wav").ok()?).ok()
+    Silence::play(sound, &runtime_file("wav").ok()?).ok()
 }
 
 fn finish_shot(
     freezer: &mut Freezer,
     shot: &Shot,
     target: &Target,
+    config: &Config,
     stays: bool,
     silence: Option<Silence>,
 ) -> Result<Vec<JoinHandle<()>>, Box<dyn Error>> {
-    // Read for each one, so changes count at once. A mistake in it costs no screenshot
-    let config = complain(Config::load()).unwrap_or_default();
     let mut started = Vec::new();
     if config.sound.enabled {
         started.extend(complain(after::play(&config.sound, silence)));
