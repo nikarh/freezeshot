@@ -386,8 +386,8 @@ impl Freezer {
         Some(Duration::from_secs(1).saturating_sub(changed.elapsed()))
     }
 
-    /// Handles what the compositor sends, until there is something from `other` or the time is over
-    pub fn wait(&mut self, other: Option<BorrowedFd>, timeout: Option<Duration>) -> Result<bool, Box<dyn Error>> {
+    /// Handles what the compositor sends, until there is something from one of `others` or the time is over
+    pub fn wait(&mut self, others: &[BorrowedFd], timeout: Option<Duration>) -> Result<bool, Box<dyn Error>> {
         let qh = self.queue.handle();
         if self.queue.dispatch_pending(&mut self.overlay)? > 0 {
             self.overlay.capture(&qh)?;
@@ -400,13 +400,13 @@ impl Freezer {
         };
         let timeout = timeout.map(Timespec::try_from).transpose()?;
         let mut waiting = vec![PollFd::new(&self.connection, PollFlags::IN)];
-        waiting.extend(other.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
+        waiting.extend(others.iter().map(|fd| PollFd::from_borrowed_fd(*fd, PollFlags::IN)));
         match poll(&mut waiting, timeout.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
         let mut ready = waiting.iter().map(|fd| !fd.revents().is_empty());
-        let (compositor, other) = (ready.next() == Some(true), ready.next() == Some(true));
+        let (compositor, other) = (ready.next() == Some(true), ready.any(|ready| ready));
         drop(ready);
         if compositor {
             match guard.read() {
@@ -504,7 +504,7 @@ impl Freezer {
             } else {
                 Some(Duration::from_millis(10))
             };
-            self.wait(None, timeout)?;
+            self.wait(&[], timeout)?;
             self.overlay.show(&qh);
             self.overlay.redraw(&qh)?;
             if let Some(outcome) = self.overlay.outcome.take() {

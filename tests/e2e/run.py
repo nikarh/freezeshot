@@ -8,6 +8,7 @@ import concurrent.futures
 import io
 import os
 import re
+import shutil
 import sys
 import time
 import traceback
@@ -482,6 +483,59 @@ def compositor(name):
         border = tuple(round(value * 1.25) for value in (1536 - 30 - 320 + 5, 864 - 30 - 95))
         until(lambda: screen(lab).getpixel(border) == (255, 0, 0), what="the preview")
         until(lambda: screen(lab).tobytes() == expected.tobytes(), what="the end of the preview")
+
+
+@case(("reload",), ("no-reload",))
+def config_changes(way):
+    """Each way to change the file counts for the next screenshot, a mistake for none, and with --no-reload nothing does"""
+    with Lab([FOUR_K], serve=False) as lab:
+        folder, dotfiles = lab.run / "config/freezeshot", lab.run / "dotfiles"
+        config, told = folder / "config.toml", lab.run / "told"
+        dotfiles.mkdir()
+
+        def hook(word):
+            return f'[hook]\ncommand = "echo {word} > {told}"\n'
+
+        def shoot():
+            lab.frozen()
+            lab.do("move 1000 700", "down", "up")
+            lab.file()
+            lab.files()[0].unlink()
+            found = told.exists() and told.read_text().strip()
+            told.unlink(missing_ok=True)
+            return found
+
+        def replaced():
+            (folder / "new").write_text(hook("replaced"))
+            (folder / "new").rename(config)
+
+        def linked():
+            (dotfiles / "real").write_text(hook("linked"))
+            config.unlink()
+            config.symlink_to(dotfiles / "real")
+
+        def folder_anew():
+            shutil.rmtree(folder)
+            time.sleep(0.05)
+            folder.mkdir()
+            config.write_text(hook("anew"))
+
+        config.write_text(hook("first"))
+        lab.serve(options=["--no-reload"] if way == "no-reload" else [])
+        assert shoot() == "first"
+        for change, expected in (
+            (lambda: config.write_text(hook("written")), "written"),
+            (replaced, "replaced"),
+            (lambda: config.write_text("[hook]\ncomand = 1"), "replaced"),
+            (linked, "linked"),
+            (lambda: (dotfiles / "real").write_text(hook("target")), "target"),
+            (folder_anew, "anew"),
+            (config.unlink, False),
+        ):
+            change()
+            got = shoot()
+            assert got == (expected if way == "reload" else "first"), f"{got} instead of {expected}"
+        assert ("unknown field `comand`" in (lab.run / "serve.log").read_text()) == (way == "reload")
 
 
 def run(name):

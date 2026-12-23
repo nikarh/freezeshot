@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Target, lock, overlay::Freezer, runtime_file, take};
+use crate::{Target, complain, config::Config, lock, overlay::Freezer, runtime_file, take, watch::Watch};
 
 /// Longer than an answer takes, shorter than anyone waits for a key. A service that is busy with a screenshot doesn't
 /// answer, and holds the lock
@@ -55,7 +55,41 @@ pub fn ask(target: &Target) -> bool {
     matches!(answer(), Ok(YES))
 }
 
-pub fn serve(folder: Option<&Path>) -> Result<(), Box<dyn Error>> {
+/// The config, and what tells that it changed
+struct Settings {
+    config: Config,
+    watch: Option<Watch>,
+}
+
+impl Settings {
+    fn new(reload: bool) -> Self {
+        let mut settings = Self {
+            config: Config::default(),
+            watch: None,
+        };
+        settings.read(reload);
+        settings
+    }
+
+    /// One with a mistake in it changes nothing
+    fn read(&mut self, again: bool) {
+        // First, so a change while it is read is seen
+        self.watch = Config::file().filter(|_| again).and_then(|file| {
+            complain(Watch::new(&file).map_err(|error| format!("can't watch the config: {error}").into()))
+        });
+        if let Some(config) = complain(Config::load()) {
+            self.config = config;
+        }
+    }
+
+    fn refresh(&mut self) {
+        if self.watch.as_ref().is_some_and(Watch::changed) {
+            self.read(true);
+        }
+    }
+}
+
+pub fn serve(folder: Option<&Path>, reload: bool) -> Result<(), Box<dyn Error>> {
     let socket = runtime_file("sock")?;
     if UnixStream::connect(&socket).is_ok() {
         return Err("it runs already".into());
@@ -65,6 +99,7 @@ pub fn serve(folder: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
 
+    let mut settings = Settings::new(reload);
     let mut freezer = Freezer::new()?;
     freezer.watch();
     loop {
@@ -73,14 +108,17 @@ pub fn serve(folder: Option<&Path>) -> Result<(), Box<dyn Error>> {
         }
         freezer.look_after_preview();
         let timeout = [freezer.stale_in(), freezer.preview_due()].into_iter().flatten().min();
-        if !freezer.wait(Some(listener.as_fd()), timeout)? {
+        let mut others = vec![listener.as_fd()];
+        others.extend(settings.watch.as_ref().map(AsFd::as_fd));
+        if !freezer.wait(&others, timeout)? {
             continue;
         }
+        settings.refresh();
         let Some(target) = accept(&listener, folder) else {
             continue;
         };
         if let Some(_lock) = lock()?
-            && let Err(error) = take(&mut freezer, &target, true)
+            && let Err(error) = take(&mut freezer, &target, &settings.config, true)
         {
             let _ = writeln!(io::stderr(), "freezeshot: {error}");
         }

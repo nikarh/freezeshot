@@ -5,8 +5,8 @@
 
 [wayfreeze](https://github.com/Jappie3/wayfreeze), [slurp](https://github.com/emersion/slurp) and
 [grim](https://gitlab.freedesktop.org/emersion/grim) in a single binary, with as little latency as possible: the screen
-is frozen and ready to select on **30 ms after the key instead of 244**, and the picture is saved **16 ms after letting go
-instead of 321** ([measured](#how-fast-it-is) with three screens). For sway, Hyprland, COSMIC and
+is frozen and ready to select on **32 ms after the key instead of 255**, and the picture is saved **16 ms after letting go
+instead of 328** ([measured](#how-fast-it-is) with three screens). For sway, Hyprland, COSMIC and
 [others](#compositors).
 
 <p align="center"><img src="docs/media/region.webp" alt="Print freezes the screen with an open menu on it, a drag takes the region around the menu, and a click takes the whole screen" width="800"></p>
@@ -70,7 +70,9 @@ started with: another one makes `save` do the work itself.
 ## Configuration
 
 The settings are in `~/.config/freezeshot/config.toml`. Without it the sticky edges are as below, and all the rest is off.
-It is read for each screenshot, so changes count at once. `freezeshot config` checks the file and prints all settings.
+Changes count from the next screenshot on: `serve` is told of them by the kernel, and reads the file only then. While
+there is a mistake in it, the settings stay as they were. `freezeshot config` checks the file and prints all settings, and
+`freezeshot serve --no-reload` reads it only when it starts.
 
 ```toml
 # The mouse stays on its screen while you select, until it is pushed on
@@ -142,10 +144,10 @@ Two 4K screens and a laptop's at 60 Hz in a headless sway on an Intel laptop's G
 
 | | from the key to the overlay on every screen | from letting go of the button to the file |
 |---|---|---|
-| slurp, grim (nothing is frozen) | 187 ms | 314 ms |
-| wayfreeze, slurp, grim | 244 ms | 321 ms |
-| freezeshot | 46 ms | 16 ms |
-| freezeshot with `serve` | 30 ms | 16 ms |
+| slurp, grim (nothing is frozen) | 194 ms | 331 ms |
+| wayfreeze, slurp, grim | 255 ms | 328 ms |
+| freezeshot | 49 ms | 21 ms |
+| freezeshot with `serve` | 32 ms | 16 ms |
 
 This is what someone looking at the screen sees, so it includes waiting for its next refresh, up to 17 ms each time.
 `serve` hands its overlay to sway 3 to 7 ms after the key. The animation shows one of the screens. `mise run bench`
