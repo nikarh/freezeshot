@@ -94,7 +94,9 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git switch -c release
-          git commit -m "Release v$VERSION" -- Cargo.toml Cargo.lock CHANGELOG.md
+          # The first release has a changelog git doesn't know yet.
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "Release v$VERSION"
           git show --stat HEAD
           # The branch belongs to this workflow: an earlier release PR's commit is replaced.
           git push --force origin release
